@@ -9,10 +9,10 @@
 </p>
 
 - **Zero runtime dependencies**: pure Rust + inline assembly, no C toolchain.
-- **Batched `secp256k1` `ecrecover` at `3.06 µs/sig` (1T) / `2.26M sig/s` (16T)**: **7.5×** faster than Bitcoin Core `secp256k1` C (`23.01 µs`), **32×** faster than Parity `libsecp256k1`, and **36×** faster than `k256`.
-- **Single-call `ecrecover` at `17.69 µs` native (`19.03 µs` `x86-64-v3`)**: **1.2×–1.3×** faster than `secp256k1` C.
-- **Keccak-256 (32B) at `18.7 ns/hash` 8-way (`53.6M/s`) and `147.6 ns/hash` 1-way**: **10.7×–13.9×** faster 8-way and **1.35×–1.76×** faster 1-way than `keccak-asm 0.1.9`.
-- **Portable runtime dispatch**: standard `-C target-cpu=x86-64-v3` binaries automatically dispatch BMI2+ADX, AVX-512VL, and AVX-512 IFMA, with portable fallbacks on ARM64 and older x86-64 CPUs.
+- **`secp256k1` `ecrecover`**: **3.06 µs/sig** 16-way IFMA (**7.5×** vs `secp256k1` C, **36×** vs `k256`), **2.26M sig/s** on 16 threads, **17.69 µs** 1-way native (`19.03 µs` `x86-64-v3`).
+- **`secp256r1` (`P256VERIFY`)**: **5.84 µs/sig** 16-way IFMA (**5.4×** vs `aws-lc-rs`, **5.2×** vs `ring`, **22×** vs `p256`), **1.68M sig/s** on 16 threads, **30.54 µs** 1-way (matching `aws-lc-rs`/`ring` asm).
+- **Keccak-256 (32B)**: **18.7 ns/hash** 8-way ZMM (`53.6M/s`, **10.7×–13.9×** vs `keccak-asm 0.1.9`) and **147.6 ns/hash** 1-way (**1.35×–1.76×** vs `keccak-asm`).
+- **Portable runtime dispatch**: standard `-C target-cpu=x86-64-v3` binaries dispatch BMI2+ADX, AVX-512VL, and AVX-512 IFMA automatically, with portable fallbacks on ARM64 and older x86-64 CPUs.
 
 > **Variable-time public inputs only.** Do not pass secret keys, private nonces, or confidential witness data to `warpseal`.
 
@@ -20,7 +20,7 @@
 
 ## Benchmarks
 
-Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** against `secp256k1 0.33.1` (Bitcoin Core C), `libsecp256k1 0.7.2` (Parity pure Rust), `k256 0.13.4` (RustCrypto CT), `keccak-asm 0.1.9`, `sha3 0.10.9`, and `tiny-keccak 2.0.2`. Single-core runs pinned with `taskset -c 2`.
+Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** against `secp256k1 0.33.1`, `libsecp256k1 0.7.2`, `k256 0.13.4`, `aws-lc-rs 1.19.0`, `ring 0.17.14`, `p256 0.13.2`, `keccak-asm 0.1.9`, `sha3 0.10.9`, and `tiny-keccak 2.0.2`. Single-core runs pinned with `taskset -c 2`.
 
 ### `secp256k1` `ecrecover` (Recovery + Keccak-256 → 20B Address)
 
@@ -38,6 +38,22 @@ Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** against `secp256k1 0.33.1
 | `warpseal` 8-way (AVX-512 IFMA) | **4.24 µs/sig** | **4.20 µs/sig** | **5.42×** |
 | `warpseal` 16-way (`2×8` AVX-512 IFMA) | **3.06 µs/sig** | **2.98 µs/sig** | **7.52×–7.63×** |
 | `warpseal` batch (16,384 sigs, 1T / 16T) | **49.6 ms / 7.25 ms** (`2.26M/s`) | **48.9 ms / 8.32 ms** | **7.6× / 52×** |
+
+### `secp256r1` (`P256VERIFY` / RIP-7212 / EIP-7951)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brianbland/warpseal/main/docs/charts/zen5-p256-dark.svg">
+  <img alt="Zen 5 secp256r1 P256VERIFY latency and throughput comparison" src="https://raw.githubusercontent.com/brianbland/warpseal/main/docs/charts/zen5-p256-light.svg">
+</picture>
+
+| Implementation | Portable `x86-64-v3` | Native Zen 5 | vs `aws-lc-rs` |
+|---|---:|---:|---:|
+| `p256 0.13` (RustCrypto) | 129.63 µs/sig | 137.51 µs/sig | 0.24× |
+| `aws-lc-rs 1` (AWS-LC `ecp_nistz256` C/asm) | 31.30 µs/sig | 31.45 µs/sig | 1.00× |
+| `ring 0.17` (BoringSSL `ecp_nistz256` C/asm) | 30.35 µs/sig | 30.39 µs/sig | 1.03× |
+| `warpseal` 1-way (Gueron-Krasnov BMI2+ADX) | **30.54 µs/sig** | **30.52 µs/sig** | **1.03×** |
+| `warpseal` 16-way (`2×8` AVX-512 IFMA) | **5.84 µs/sig** | **5.81 µs/sig** | **5.36×–5.41×** |
+| `warpseal` batch (16,384 sigs, 1T / 16T) | **95.7 ms / 9.76 ms** (`1.68M/s`) | **95.2 ms / 13.8 ms** | **5.4× / 52×** |
 
 ### Keccak-256 (32B & 64B)
 
@@ -67,16 +83,19 @@ RUSTFLAGS="-C target-cpu=x86-64-v3" cargo run --release --example bench
 ```rust
 use warpseal::keccak::{keccak256, keccak256_fixed_x8};
 use warpseal::secp256k1::{ecrecover_address, ecrecover_batch, ecrecover_precompile};
+use warpseal::secp256r1::{p256verify_precompile, verify as p256_verify, verify_batch as p256_verify_batch};
 
-// Single-call ecrecover (compact 64-byte r || s signature, recid in 0..=3)
+// secp256k1 ecrecover (single, batch, and EVM 0x01 precompile)
 let addr: Option<[u8; 20]> = ecrecover_address(&msg_hash, &sig64, recid);
+let mut addrs = vec![None; msgs.len()];
+ecrecover_batch(&msgs, &sigs, &recids, &mut addrs);
+let precompile_out: Option<[u8; 32]> = ecrecover_precompile(&evm_0x01_input);
 
-// Arbitrary-length batch (auto-dispatches 16-way -> 8-way IFMA -> 1-way)
-let mut out = vec![None; msgs.len()];
-ecrecover_batch(&msgs, &sigs, &recids, &mut out);
-
-// Direct EVM 0x01 precompile ABI (128-byte padded hash || v || r || s -> 32-byte word)
-let precompile_out: Option<[u8; 32]> = ecrecover_precompile(&evm_input);
+// secp256r1 / P256VERIFY (single, batch, and RIP-7212 / EIP-7951 0x0100 precompile)
+let ok: bool = p256_verify(&msg_hash, &sig64, &pubkey64);
+let mut oks = vec![false; msgs.len()];
+p256_verify_batch(&msgs, &sigs, &pubkeys, &mut oks);
+let precompile_ok: bool = p256verify_precompile(&evm_0x0100_input);
 
 // Keccak-256 (1-way AVX-512VL and 8-way AVX-512 ZMM)
 let digest: [u8; 32] = keccak256(b"hello warpseal");
@@ -90,32 +109,39 @@ let digests: [[u8; 32]; 8] = keccak256_fixed_x8(&eight_32byte_keys);
 ```text
 src/
 ├── lib.rs                 # Public exports & security model
+├── safegcd.rs             # Shared divsteps-62 SafeGCD modular inverse (any odd 256-bit modulus)
 ├── keccak/
 │   ├── mod.rs             # Runtime dispatch (keccak256, keccak256_x8, keccak256_fixed_x8, keccak256_batch)
 │   ├── scalar.rs          # Portable scalar Keccak-f[1600]
-│   ├── avx512.rs          # 1-way AVX-512VL (vpternlogq + vprolq + pruned Round 23)
+│   ├── avx512.rs          # 1-way AVX-512VL (vpternlogq + vprolq + pruned Round 23 + 32B/64B fast paths)
 │   └── avx512_x8.rs       # 8-way AVX-512 ZMM (sparse Round 0 for 32B, fused 64B address path)
-└── secp256k1/
-    ├── mod.rs             # Public API, EVM 0x01 precompile, differential & edge-case tests
-    ├── field.rs           # 4x64 F_p arithmetic with runtime BMI2+ADX assembly dispatch
-    ├── scalar.rs          # 4x64 scalar mod n & GLV endomorphism split
-    ├── safegcd.rs         # divsteps-62 SafeGCD modular inverse (mod p and mod n)
-    ├── ecmul.rs           # 1-way GLV 4-stream Strauss-Shamir wNAF with co-Z R table
-    ├── ifma_8x.rs         # 8-way AVX-512 IFMA (5x52 limbs) batched recovery
-    └── ifma_16x.rs        # 16-way (2x8 interleaved) AVX-512 IFMA, branchless select/gather/Booth
+├── secp256k1/
+│   ├── mod.rs             # Public API, EVM 0x01 precompile, differential & edge-case tests
+│   ├── field.rs           # 4x64 F_p arithmetic with runtime BMI2+ADX assembly dispatch
+│   ├── scalar.rs          # 4x64 scalar mod n & GLV endomorphism split
+│   ├── ecmul.rs           # 1-way GLV 4-stream Strauss-Shamir wNAF with co-Z R table
+│   ├── ifma_8x.rs         # 8-way AVX-512 IFMA (5x52 limbs) batched recovery
+│   └── ifma_16x.rs        # 16-way (2x8 interleaved) AVX-512 IFMA, branchless select/gather/Booth
+└── secp256r1/
+    ├── mod.rs             # Public API, RIP-7212/EIP-7951 precompile, differential & edge-case tests
+    ├── field.rs           # 4x64 Montgomery F_p with Gueron-Krasnov BMI2+ADX inline assembly
+    ├── scalar.rs          # 4x64 Montgomery scalar mod n + SafeGCD inverse
+    ├── ecmul.rs           # 1-way a=-3 dbl-2001-b + wNAF + odd-only Q table + projective X check
+    └── ifma_16x.rs        # 16-way (2x8) AVX-512 IFMA 5x52 sparse Montgomery + zero-IFMA fold_256
 ```
 
 ## Verification
 
-`cargo test --release` checks `warpseal` bit-for-bit against `secp256k1 0.33` and `tiny-keccak 2.0`:
-- 4,000+ differential `ecrecover` vectors (1-way, precompile `0x01`, 8-way, 16-way, mixed valid/invalid).
-- 27+ edge cases across batch boundaries (`0..=33`): zero/overflow `r` & `s`, `recid ∈ {0..3, 4, 255}`, `r = p - n`, quadratic non-residues, high-`s`, `Q = O` (infinity), and `Q = 2G` (`h == 0` doubling collision).
-- Exhaustive Keccak-256 lengths `0..=420` bytes + heterogeneous 8-way batches across 136-byte rate boundaries.
+`cargo test --release` checks `warpseal` bit-for-bit against `secp256k1 0.33`, `p256 0.13`, `aws-lc-rs 1`, `ring 0.17`, and `tiny-keccak 2.0`:
+- `secp256k1`: 4,000+ differential vectors + 27+ edge cases (`0..=33` batch sizes, `recid ∈ {0..3, 4, 255}`, `r = p - n`, non-residues, high-`s`, `Q = O`, `Q = 2G`).
+- `secp256r1`: 512 mixed valid / high-`s` / off-curve / invalid vectors + cross-checks against `aws-lc-rs` & `ring` + EIP-7951 edge cases (`len != 160`, `r/s ∈ {0, n}`, `qx/qy >= p`, `h >= n`, `Q = G -> 2G`, `Q = -G -> O`).
+- `keccak`: exhaustive lengths `0..=420` bytes + heterogeneous 8-way batches across 136-byte rate boundaries.
 
 ## Roadmap
 
-- `secp256r1` (`P256VERIFY` / RIP-7212 / EIP-7951) single-call & 16-way AVX-512 IFMA batching
-- `bn254` & `bls12-381` verification / precompile acceleration
+- `ed25519` 16-way AVX-512 IFMA batch verification
+- `bn254` & `bls12-381` precompile / pairing acceleration
+- `sha256` (SHA-NI + 16-way AVX-512 multi-buffer) & `blake2b`
 - ARM64 (`sha3` / NEON) backends
 
 ## License

@@ -377,4 +377,329 @@ fn main() {
         .unwrap();
     }
     writeln!(f, "]);").unwrap();
+
+    gen_p256_tables(&out_dir);
+}
+
+fn gen_p256_tables(out_dir: &str) {
+    // NIST P-256 (secp256r1) prime: p = 2^256 - 2^224 + 2^192 + 2^96 - 1
+    const P256: [u64; 4] = [
+        0xFFFF_FFFF_FFFF_FFFF,
+        0x0000_0000_FFFF_FFFF,
+        0x0000_0000_0000_0000,
+        0xFFFF_FFFF_0000_0001,
+    ];
+    // R256 = 2^256 mod p, R256^2 mod p
+    const R256: [u64; 4] = [
+        0x0000_0000_0000_0001,
+        0xFFFF_FFFF_0000_0000,
+        0xFFFF_FFFF_FFFF_FFFF,
+        0x0000_0000_FFFF_FFFE,
+    ];
+    const R256_SQ: [u64; 4] = [
+        0x0000_0000_0000_0003,
+        0xFFFF_FFFB_FFFF_FFFF,
+        0xFFFF_FFFF_FFFF_FFFE,
+        0x0000_0004_FFFF_FFFD,
+    ];
+    // R260 = 2^260 mod p (for 5x52 Montgomery)
+    const R260: [u64; 4] = [
+        0x0000_0000_0000_0010,
+        0xFFFF_FFF0_0000_0000,
+        0xFFFF_FFFF_FFFF_FFFF,
+        0x0000_000F_FFFF_FFEF,
+    ];
+    const GX: [u64; 4] = [
+        0xF4A1_3945_D898_C296,
+        0x7703_7D81_2DEB_33A0,
+        0xF8BC_E6E5_63A4_40F2,
+        0x6B17_D1F2_E12C_4247,
+    ];
+    const GY: [u64; 4] = [
+        0xCBB6_4068_37BF_51F5,
+        0x2BCE_3357_6B31_5ECE,
+        0x8EE7_EB4A_7C0F_9E16,
+        0x4FE3_42E2_FE1A_7F9B,
+    ];
+    const B_COEFF: [u64; 4] = [
+        0x3BCE_3C3E_27D2_604B,
+        0x651D_06B0_CC53_B0F6,
+        0xB3EB_BD55_7698_86BC,
+        0x5AC6_35D8_AA3A_93E7,
+    ];
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct PFe([u64; 4]); // 4x64 Montgomery (R = 2^256)
+
+    impl PFe {
+        const ZERO: Self = Self([0; 4]);
+        const ONE: Self = Self(R256);
+
+        fn sub_p_if_ge(mut a: [u64; 4], carry: bool) -> [u64; 4] {
+            let (d0, b0) = a[0].overflowing_sub(P256[0]);
+            let (d1, b1a) = a[1].overflowing_sub(P256[1]);
+            let (d1, b1b) = d1.overflowing_sub(b0 as u64);
+            let b1 = b1a || b1b;
+            let (d2, b2a) = a[2].overflowing_sub(P256[2]);
+            let (d2, b2b) = d2.overflowing_sub(b1 as u64);
+            let b2 = b2a || b2b;
+            let (d3, b3a) = a[3].overflowing_sub(P256[3]);
+            let (d3, b3b) = d3.overflowing_sub(b2 as u64);
+            let b3 = b3a || b3b;
+            if carry || !b3 {
+                a = [d0, d1, d2, d3];
+            }
+            a
+        }
+
+        fn add(self, rhs: Self) -> Self {
+            let (s0, c0) = self.0[0].overflowing_add(rhs.0[0]);
+            let (s1, c1a) = self.0[1].overflowing_add(rhs.0[1]);
+            let (s1, c1b) = s1.overflowing_add(c0 as u64);
+            let c1 = c1a || c1b;
+            let (s2, c2a) = self.0[2].overflowing_add(rhs.0[2]);
+            let (s2, c2b) = s2.overflowing_add(c1 as u64);
+            let c2 = c2a || c2b;
+            let (s3, c3a) = self.0[3].overflowing_add(rhs.0[3]);
+            let (s3, c3b) = s3.overflowing_add(c2 as u64);
+            Self(Self::sub_p_if_ge([s0, s1, s2, s3], c3a || c3b))
+        }
+
+        fn sub(self, rhs: Self) -> Self {
+            let (d0, b0) = self.0[0].overflowing_sub(rhs.0[0]);
+            let (d1, b1a) = self.0[1].overflowing_sub(rhs.0[1]);
+            let (d1, b1b) = d1.overflowing_sub(b0 as u64);
+            let b1 = b1a || b1b;
+            let (d2, b2a) = self.0[2].overflowing_sub(rhs.0[2]);
+            let (d2, b2b) = d2.overflowing_sub(b1 as u64);
+            let b2 = b2a || b2b;
+            let (d3, b3a) = self.0[3].overflowing_sub(rhs.0[3]);
+            let (d3, b3b) = d3.overflowing_sub(b2 as u64);
+            if b3a || b3b {
+                let (s0, c0) = d0.overflowing_add(P256[0]);
+                let (s1, c1a) = d1.overflowing_add(P256[1]);
+                let (s1, c1b) = s1.overflowing_add(c0 as u64);
+                let c1 = c1a || c1b;
+                let (s2, c2a) = d2.overflowing_add(P256[2]);
+                let (s2, c2b) = s2.overflowing_add(c1 as u64);
+                let c2 = c2a || c2b;
+                let s3 = d3.wrapping_add(P256[3]).wrapping_add(c2 as u64);
+                Self([s0, s1, s2, s3])
+            } else {
+                Self([d0, d1, d2, d3])
+            }
+        }
+
+        fn mul(self, rhs: Self) -> Self {
+            // 4x64 schoolbook + Montgomery reduction (-p^-1 = 1 mod 2^64)
+            let mut t = [0u128; 9];
+            for i in 0..4 {
+                let ai = self.0[i] as u128;
+                let mut c = 0u128;
+                for j in 0..4 {
+                    let v = t[i + j] + ai * (rhs.0[j] as u128) + c;
+                    t[i + j] = v & 0xFFFF_FFFF_FFFF_FFFF;
+                    c = v >> 64;
+                }
+                t[i + 4] += c;
+            }
+            for i in 0..4 {
+                let q = t[i] as u64 as u128;
+                let mut c = 0u128;
+                for j in 0..4 {
+                    let v = t[i + j] + q * (P256[j] as u128) + c;
+                    t[i + j] = v & 0xFFFF_FFFF_FFFF_FFFF;
+                    c = v >> 64;
+                }
+                let mut k = i + 4;
+                while c > 0 {
+                    let v = t[k] + c;
+                    t[k] = v & 0xFFFF_FFFF_FFFF_FFFF;
+                    c = v >> 64;
+                    k += 1;
+                }
+            }
+            let out = [t[4] as u64, t[5] as u64, t[6] as u64, t[7] as u64];
+            Self(Self::sub_p_if_ge(out, t[8] != 0))
+        }
+
+        fn sqr(self) -> Self {
+            self.mul(self)
+        }
+
+        fn to_mont(a: [u64; 4]) -> Self {
+            Self(a).mul(Self(R256_SQ))
+        }
+
+        fn from_mont(self) -> [u64; 4] {
+            self.mul(Self([1, 0, 0, 0])).0
+        }
+
+        fn pow_p_minus_2(self) -> Self {
+            // P - 2
+            let exp: [u64; 4] = [
+                0xFFFF_FFFF_FFFF_FFFD,
+                0x0000_0000_FFFF_FFFF,
+                0x0000_0000_0000_0000,
+                0xFFFF_FFFF_0000_0001,
+            ];
+            let mut acc = Self::ONE;
+            let mut base = self;
+            for limb in exp {
+                for bit in 0..64 {
+                    if (limb >> bit) & 1 == 1 {
+                        acc = acc.mul(base);
+                    }
+                    base = base.sqr();
+                }
+            }
+            acc
+        }
+    }
+
+    // a = -3 Jacobian doubling (dbl-2001-b)
+    fn p256_dbl(x1: PFe, y1: PFe, z1: PFe) -> (PFe, PFe, PFe) {
+        let delta = z1.sqr();
+        let gamma = y1.sqr();
+        let beta = x1.mul(gamma);
+        let t0 = x1.sub(delta);
+        let t1 = x1.add(delta);
+        let m = t0.mul(t1);
+        let alpha = m.add(m).add(m);
+        let beta2 = beta.add(beta);
+        let beta4 = beta2.add(beta2);
+        let beta8 = beta4.add(beta4);
+        let x3 = alpha.sqr().sub(beta8);
+        let z3 = y1.add(z1).sqr().sub(gamma).sub(delta);
+        let g2 = gamma.sqr();
+        let g4 = g2.add(g2);
+        let g4 = g4.add(g4);
+        let g8 = g4.add(g4);
+        let y3 = alpha.mul(beta4.sub(x3)).sub(g8);
+        (x3, y3, z3)
+    }
+
+    // Mixed addition (madd-2007-bl)
+    fn p256_madd(x1: PFe, y1: PFe, z1: PFe, x2: PFe, y2: PFe) -> (PFe, PFe, PFe) {
+        let z1z1 = z1.sqr();
+        let u2 = x2.mul(z1z1);
+        let s2 = y2.mul(z1).mul(z1z1);
+        let h = u2.sub(x1);
+        let hh = h.sqr();
+        let i = hh.add(hh);
+        let i = i.add(i);
+        let j = h.mul(i);
+        let r = s2.sub(y1);
+        let r = r.add(r);
+        let v = x1.mul(i);
+        let x3 = r.sqr().sub(j).sub(v).sub(v);
+        let y1j = y1.mul(j);
+        let y3 = r.mul(v.sub(x3)).sub(y1j).sub(y1j);
+        let z3 = z1.add(h).sqr().sub(z1z1).sub(hh);
+        (x3, y3, z3)
+    }
+
+    const P256_G_SIZE: usize = 1024; // w_G = 11 signed Booth -> [1G..1024G]
+    let gx = PFe::to_mont(GX);
+    let gy = PFe::to_mont(GY);
+    let b_mont = PFe::to_mont(B_COEFF);
+    let three = PFe::ONE.add(PFe::ONE).add(PFe::ONE);
+    assert_eq!(gy.sqr(), gx.sqr().mul(gx).sub(three.mul(gx)).add(b_mont));
+
+    let mut jx = vec![PFe::ZERO; P256_G_SIZE];
+    let mut jy = vec![PFe::ZERO; P256_G_SIZE];
+    let mut jz = vec![PFe::ONE; P256_G_SIZE];
+    jx[0] = gx;
+    jy[0] = gy;
+    jz[0] = PFe::ONE;
+    let (x2, y2, z2) = p256_dbl(gx, gy, PFe::ONE);
+    jx[1] = x2;
+    jy[1] = y2;
+    jz[1] = z2;
+    for i in 2..P256_G_SIZE {
+        let (xn, yn, zn) = p256_madd(jx[i - 1], jy[i - 1], jz[i - 1], gx, gy);
+        jx[i] = xn;
+        jy[i] = yn;
+        jz[i] = zn;
+    }
+
+    // Batch invert all 1024 Z coordinates
+    let mut pref = vec![PFe::ONE; P256_G_SIZE];
+    pref[0] = jz[0];
+    for i in 1..P256_G_SIZE {
+        pref[i] = pref[i - 1].mul(jz[i]);
+    }
+    let mut inv_all = pref[P256_G_SIZE - 1].pow_p_minus_2();
+    for i in (0..P256_G_SIZE).rev() {
+        let zi = if i == 0 { inv_all } else { inv_all.mul(pref[i - 1]) };
+        inv_all = inv_all.mul(jz[i]);
+        let zi2 = zi.sqr();
+        let zi3 = zi2.mul(zi);
+        jx[i] = jx[i].mul(zi2);
+        jy[i] = jy[i].mul(zi3);
+    }
+    assert_eq!(jx[0].from_mont(), GX);
+    assert_eq!(jy[0].from_mont(), GY);
+    let last_x = jx[P256_G_SIZE - 1];
+    let last_y = jy[P256_G_SIZE - 1];
+    assert_eq!(
+        last_y.sqr(),
+        last_x.sqr().mul(last_x).sub(three.mul(last_x)).add(b_mont)
+    );
+
+    let dest = Path::new(out_dir).join("p256_table.rs");
+    let mut f = BufWriter::new(File::create(dest).unwrap());
+    writeln!(f, "pub const P256_G_SIZE: usize = {P256_G_SIZE};").unwrap();
+    writeln!(f, "#[repr(C, align(64))]").unwrap();
+    writeln!(
+        f,
+        "pub struct P256GTable64(pub [([u64; 4], [u64; 4]); P256_G_SIZE]);"
+    )
+    .unwrap();
+    writeln!(f, "pub static P256_G_11BIT_64: P256GTable64 = P256GTable64([").unwrap();
+    for i in 0..P256_G_SIZE {
+        let x = jx[i].0;
+        let y = jy[i].0;
+        writeln!(
+            f,
+            "    ([{:#018x}, {:#018x}, {:#018x}, {:#018x}], [{:#018x}, {:#018x}, {:#018x}, {:#018x}]),",
+            x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]
+        )
+        .unwrap();
+    }
+    writeln!(f, "]);").unwrap();
+
+    // 5x52 Montgomery (R = 2^260) table for x86_64 AVX-512 IFMA: x_52 = (x * R260) mod p
+    let r260_mont = PFe::to_mont(R260);
+    let mask52 = (1u64 << 52) - 1;
+    let to52 = |w: [u64; 4]| -> [u64; 5] {
+        [
+            w[0] & mask52,
+            ((w[0] >> 52) | (w[1] << 12)) & mask52,
+            ((w[1] >> 40) | (w[2] << 24)) & mask52,
+            ((w[2] >> 28) | (w[3] << 36)) & mask52,
+            w[3] >> 16,
+        ]
+    };
+    writeln!(f, "#[cfg(target_arch = \"x86_64\")]").unwrap();
+    writeln!(f, "#[repr(C, align(64))]").unwrap();
+    writeln!(
+        f,
+        "pub struct P256GTable52(pub [[u64; 10]; P256_G_SIZE]);"
+    )
+    .unwrap();
+    writeln!(f, "#[cfg(target_arch = \"x86_64\")]").unwrap();
+    writeln!(f, "pub static P256_G_11BIT_52: P256GTable52 = P256GTable52([").unwrap();
+    for i in 0..P256_G_SIZE {
+        // jx[i] is x * R256; jx[i].mul(r260_mont).from_mont() = (x * R256 * R260 * R256 * R256^-1) * R256^-1 = x * R260 mod p!
+        let x52 = to52(jx[i].mul(r260_mont).from_mont());
+        let y52 = to52(jy[i].mul(r260_mont).from_mont());
+        writeln!(
+            f,
+            "    [{:#015x}, {:#015x}, {:#015x}, {:#015x}, {:#015x}, {:#015x}, {:#015x}, {:#015x}, {:#015x}, {:#015x}],",
+            x52[0], x52[1], x52[2], x52[3], x52[4], y52[0], y52[1], y52[2], y52[3], y52[4]
+        )
+        .unwrap();
+    }
+    writeln!(f, "]);").unwrap();
 }

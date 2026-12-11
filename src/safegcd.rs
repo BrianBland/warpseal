@@ -4,8 +4,7 @@
 //! `ctz` zero-skipping, 5-bit `inv256` lookup table clearing up to 6 low bits per multiply).
 //! Only for public inputs (`r^-1 mod n` and `Z^-1 mod p` in `ecrecover`).
 
-use super::{
-    field::P, scalar::N};
+use crate::secp256k1::{field::P, scalar::N};
 
 const LIMB_BITS: u32 = 62;
 const LIMB_MASK: u64 = (1u64 << LIMB_BITS) - 1;
@@ -23,9 +22,18 @@ struct Trans2x2 {
 }
 
 #[derive(Clone, Copy)]
-struct ModInfo {
+pub(crate) struct ModInfo {
     modulus: Signed62,
     modulus_inv62: u64,
+}
+
+impl ModInfo {
+    pub(crate) const fn new(m: [u64; 4]) -> Self {
+        Self {
+            modulus: to_signed62(m),
+            modulus_inv62: inv62(m[0]),
+        }
+    }
 }
 
 const fn to_signed62(w: [u64; 4]) -> Signed62 {
@@ -267,7 +275,7 @@ fn normalize_62(r: &mut Signed62, sign: i64, modinfo: &ModInfo) {
 }
 
 #[inline]
-fn invert_var(x: [u64; 4], modinfo: &ModInfo) -> [u64; 4] {
+pub(crate) fn invert_var(x: [u64; 4], modinfo: &ModInfo) -> [u64; 4] {
     if (x[0] | x[1] | x[2] | x[3]) == 0 {
         return [0; 4];
     }

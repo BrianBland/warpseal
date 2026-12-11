@@ -296,6 +296,192 @@ fn bench_ecrecover() {
     );
 }
 
+fn bench_p256verify() {
+    use p256::ecdsa::{
+        signature::hazmat::{PrehashSigner, PrehashVerifier},
+        Signature as P256Sig, SigningKey as P256Sk,
+    };
+
+    let mut rng = StdRng::seed_from_u64(0x9A56_2561);
+    let n_p256 = 1024usize;
+    let mut raw_msgs = Vec::with_capacity(n_p256);
+    let mut p_hashes = Vec::with_capacity(n_p256);
+    let mut p_sigs = Vec::with_capacity(n_p256);
+    let mut p_pubs = Vec::with_capacity(n_p256);
+    let mut p_pubs_sec1 = Vec::with_capacity(n_p256);
+    let mut p_vks = Vec::with_capacity(n_p256);
+    let mut p_rsigs = Vec::with_capacity(n_p256);
+
+    for _ in 0..n_p256 {
+        let sk = P256Sk::random(&mut rng);
+        let vk = *sk.verifying_key();
+        let pt = vk.to_encoded_point(false);
+        let mut sec1 = [0u8; 65];
+        sec1.copy_from_slice(pt.as_bytes());
+        let mut pk64 = [0u8; 64];
+        pk64.copy_from_slice(&sec1[1..65]);
+        let mut raw = [0u8; 32];
+        rng.fill(&mut raw);
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &raw);
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(digest.as_ref());
+        let sig: P256Sig = sk.sign_prehash(&hash).unwrap();
+        let mut sig64 = [0u8; 64];
+        sig64.copy_from_slice(&sig.to_bytes());
+        assert!(warpseal::secp256r1::verify(&hash, &sig64, &pk64));
+        raw_msgs.push(raw);
+        p_hashes.push(hash);
+        p_sigs.push(sig64);
+        p_pubs.push(pk64);
+        p_pubs_sec1.push(sec1);
+        p_vks.push(vk);
+        p_rsigs.push(sig);
+    }
+
+    println!();
+
+    // 1. p256 0.13 (RustCrypto pure Rust)
+    let it_p256 = 2_000usize;
+    let t0 = Instant::now();
+    let mut ok_cnt = 0usize;
+    for i in 0..it_p256 {
+        let idx = i & (n_p256 - 1);
+        ok_cnt += p_vks[idx]
+            .verify_prehash(&p_hashes[idx], &p_rsigs[idx])
+            .is_ok() as usize;
+    }
+    let us_p256 = t0.elapsed().as_secs_f64() * 1e6 / it_p256 as f64;
+    black_box(ok_cnt);
+    println!("p256verify  p256 0.13 (RustCrypto):   {:7.2} us/sig", us_p256);
+
+    // 2. ring 0.17 (BoringSSL ecp_nistz256 asm)
+    let it_ring = 5_000usize;
+    let t0 = Instant::now();
+    let mut ok_cnt = 0usize;
+    for i in 0..it_ring {
+        let idx = i & (n_p256 - 1);
+        let pk = ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ECDSA_P256_SHA256_FIXED,
+            &p_pubs_sec1[idx],
+        );
+        ok_cnt += pk.verify(&raw_msgs[idx], &p_sigs[idx]).is_ok() as usize;
+    }
+    let us_ring = t0.elapsed().as_secs_f64() * 1e6 / it_ring as f64;
+    black_box(ok_cnt);
+    println!("p256verify  ring 0.17 (BoringSSL):    {:7.2} us/sig", us_ring);
+
+    // 3. aws-lc-rs 1 (AWS-LC ecp_nistz256 asm)
+    let it_awslc = 5_000usize;
+    let t0 = Instant::now();
+    let mut ok_cnt = 0usize;
+    for i in 0..it_awslc {
+        let idx = i & (n_p256 - 1);
+        let pk = aws_lc_rs::signature::UnparsedPublicKey::new(
+            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED,
+            &p_pubs_sec1[idx],
+        );
+        ok_cnt += pk.verify(&raw_msgs[idx], &p_sigs[idx]).is_ok() as usize;
+    }
+    let us_awslc = t0.elapsed().as_secs_f64() * 1e6 / it_awslc as f64;
+    black_box(ok_cnt);
+    println!(
+        "p256verify  aws-lc-rs 1 (AWS-LC C):   {:7.2} us/sig  (1.00x)",
+        us_awslc
+    );
+
+    // 4. warpseal 1-way
+    let it_w1 = 5_000usize;
+    let t0 = Instant::now();
+    let mut ok_cnt = 0usize;
+    for i in 0..it_w1 {
+        let idx = i & (n_p256 - 1);
+        ok_cnt += warpseal::secp256r1::verify(&p_hashes[idx], &p_sigs[idx], &p_pubs[idx]) as usize;
+    }
+    let us_w1 = t0.elapsed().as_secs_f64() * 1e6 / it_w1 as f64;
+    black_box(ok_cnt);
+    println!(
+        "p256verify  warpseal (1-way):         {:7.2} us/sig  ({:.2}x vs aws-lc, {:.2}x vs p256)",
+        us_w1,
+        us_awslc / us_w1,
+        us_p256 / us_w1
+    );
+
+    // 5. warpseal 16-way IFMA
+    let batches = 512usize;
+    let t0 = Instant::now();
+    let mut ok_cnt = 0usize;
+    for b in 0..batches {
+        let base = (b * 16) & (n_p256 - 1);
+        let m: &[[u8; 32]; 16] = p_hashes[base..base + 16].try_into().unwrap();
+        let s: &[[u8; 64]; 16] = p_sigs[base..base + 16].try_into().unwrap();
+        let p: &[[u8; 64]; 16] = p_pubs[base..base + 16].try_into().unwrap();
+        let out16 = warpseal::secp256r1::verify_batch_16(black_box(m), black_box(s), black_box(p));
+        ok_cnt += out16.iter().filter(|&&x| x).count();
+    }
+    let us_w16 = t0.elapsed().as_secs_f64() * 1e6 / (batches * 16) as f64;
+    assert_eq!(ok_cnt, batches * 16);
+    println!(
+        "p256verify  warpseal (16-way IFMA):   {:7.2} us/sig  ({:.2}x vs aws-lc, {:.2}x vs ring, {:.1}x vs p256)",
+        us_w16,
+        us_awslc / us_w16,
+        us_ring / us_w16,
+        us_p256 / us_w16
+    );
+
+    // 6. Batched P-256 throughput (16,384 signatures, 1T & 16T)
+    let pb_n = 16_384usize;
+    let pb_m: Vec<[u8; 32]> = (0..pb_n).map(|i| p_hashes[i & (n_p256 - 1)]).collect();
+    let pb_s: Vec<[u8; 64]> = (0..pb_n).map(|i| p_sigs[i & (n_p256 - 1)]).collect();
+    let pb_p: Vec<[u8; 64]> = (0..pb_n).map(|i| p_pubs[i & (n_p256 - 1)]).collect();
+    let mut pb_out = vec![false; pb_n];
+    let t0 = Instant::now();
+    warpseal::secp256r1::verify_batch(&pb_m, &pb_s, &pb_p, &mut pb_out);
+    let dt_1t = t0.elapsed();
+    assert!(pb_out.iter().all(|&x| x));
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(16);
+    let chunk = (pb_n / threads + 15) & !15;
+    let t0 = Instant::now();
+    std::thread::scope(|sc| {
+        for t in 0..threads {
+            let lo = (t * chunk).min(pb_n);
+            let hi = ((t + 1) * chunk).min(pb_n);
+            if lo >= hi {
+                continue;
+            }
+            let (ms, ss, ps) = (&pb_m[lo..hi], &pb_s[lo..hi], &pb_p[lo..hi]);
+            sc.spawn(move || {
+                let mut local = vec![false; hi - lo];
+                warpseal::secp256r1::verify_batch(ms, ss, ps, &mut local);
+                black_box(local);
+            });
+        }
+    });
+    let dt_mt = t0.elapsed();
+    println!();
+    println!("--- Batched secp256r1 throughput (16,384 signatures) ---");
+    println!(
+        "  aws-lc-rs 1 (1 thread, est):      {:8.2} ms  ({:.2} us/sig)",
+        us_awslc * pb_n as f64 / 1e3,
+        us_awslc
+    );
+    println!(
+        "  warpseal batch (1 thread):        {:8.2} ms  ({:.2} us/sig)",
+        dt_1t.as_secs_f64() * 1e3,
+        dt_1t.as_secs_f64() * 1e6 / pb_n as f64,
+    );
+    println!(
+        "  warpseal batch ({:2} threads):      {:8.2} ms  ({:.2} us/sig, {:.2}M sig/s)",
+        threads,
+        dt_mt.as_secs_f64() * 1e3,
+        dt_mt.as_secs_f64() * 1e6 / pb_n as f64,
+        pb_n as f64 / dt_mt.as_secs_f64() / 1e6,
+    );
+}
+
 fn main() {
     println!(
         "warpseal SOTA benchmark (avx512_ifma={})\n",
@@ -304,4 +490,5 @@ fn main() {
     bench_keccak_size::<32>("32B", 200_000);
     bench_keccak_size::<64>("64B", 200_000);
     bench_ecrecover();
+    bench_p256verify();
 }

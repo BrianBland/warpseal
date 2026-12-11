@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="292" viewBox="0 0 920 292" role="img" aria-label="secp256r1 (P256VERIFY) — AMD Ryzen AI MAX+ 395 (Zen 5)">
+  <style>
+    .t { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #111827; font-weight: 700; font-size: 16px; }
+    .sub { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #4b5563; font-size: 12px; }
+    .pt { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #111827; font-weight: 600; font-size: 13px; }
+    .lbl { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #4b5563; font-size: 11.5px; }
+    .lblb { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #111827; font-weight: 600; font-size: 11.5px; }
+    .val { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #111827; font-size: 11px; font-weight: 600; }
+    .valm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #4b5563; font-size: 11px; }
+    .ax { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #6b7280; font-size: 10.5px; }
+    .leg { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #4b5563; font-size: 11px; }
+  </style>
+  <rect x="0.5" y="0.5" width="919" height="291" rx="14" fill="#ffffff" stroke="#e5e7eb"/>
+  <text x="24" y="34" class="t">secp256r1 (P256VERIFY) — AMD Ryzen AI MAX+ 395 (Zen 5)</text>
+  <text x="24" y="53" class="sub">Portable -C target-cpu=x86-64-v3 binary with runtime dispatch (16-way IFMA: 5.84 us/sig, 1.68M/s on 16T)</text>
+  <rect x="24.0" y="66" width="10" height="10" rx="2.5" fill="#2563eb"/>
+  <text x="38.0" y="75" class="leg">warpseal 16T</text>
+  <rect x="122.9" y="66" width="10" height="10" rx="2.5" fill="#0891b2"/>
+  <text x="136.9" y="75" class="leg">warpseal 16-way IFMA</text>
+  <rect x="268.9" y="66" width="10" height="10" rx="2.5" fill="#0d9488"/>
+  <text x="282.9" y="75" class="leg">warpseal 1-way</text>
+  <rect x="379.6" y="66" width="10" height="10" rx="2.5" fill="#d97706"/>
+  <text x="393.6" y="75" class="leg">aws-lc-rs 1</text>
+  <rect x="471.1" y="66" width="10" height="10" rx="2.5" fill="#7c3aed"/>
+  <text x="485.1" y="75" class="leg">ring 0.17</text>
+  <rect x="547.0" y="66" width="10" height="10" rx="2.5" fill="#9ca3af"/>
+  <text x="561.0" y="75" class="leg">p256 0.13</text>
+  <text x="24" y="96" class="pt">Single-core latency (us/sig, lower is better, log)</text>
+  <line x1="198.0" y1="106" x2="198.0" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="198.0" y="263" text-anchor="middle" class="ax">3</text>
+  <line x1="250.9" y1="106" x2="250.9" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="250.9" y="263" text-anchor="middle" class="ax">10</text>
+  <line x1="299.2" y1="106" x2="299.2" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="299.2" y="263" text-anchor="middle" class="ax">30</text>
+  <line x1="352.2" y1="106" x2="352.2" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="352.2" y="263" text-anchor="middle" class="ax">100</text>
+  <line x1="370.0" y1="106" x2="370.0" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="370.0" y="263" text-anchor="middle" class="ax">150</text>
+  <text x="190" y="125" text-anchor="end" class="lbl">p256 0.13 (RustCrypto)</text>
+  <rect x="198" y="113" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="198" y="113" width="165.6" height="16" rx="4" fill="#9ca3af"/>
+  <text x="378" y="125" class="valm">129.6 us</text>
+  <text x="190" y="153" text-anchor="end" class="lbl">aws-lc-rs 1 (AWS-LC C)</text>
+  <rect x="198" y="141" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="198" y="141" width="103.1" height="16" rx="4" fill="#d97706"/>
+  <text x="378" y="153" class="valm">31.30 us</text>
+  <text x="190" y="181" text-anchor="end" class="lbl">ring 0.17 (BoringSSL)</text>
+  <rect x="198" y="169" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="198" y="169" width="101.7" height="16" rx="4" fill="#7c3aed"/>
+  <text x="378" y="181" class="valm">30.35 us</text>
+  <text x="190" y="209" text-anchor="end" class="lblb">warpseal 1-way</text>
+  <rect x="198" y="197" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="198" y="197" width="102.0" height="16" rx="4" fill="#0d9488"/>
+  <text x="378" y="209" class="val">30.54 us</text>
+  <text x="190" y="237" text-anchor="end" class="lblb">warpseal 16-way IFMA</text>
+  <rect x="198" y="225" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="198" y="225" width="29.3" height="16" rx="4" fill="#0891b2"/>
+  <text x="378" y="237" class="val">5.84 us</text>
+  <text x="472" y="96" class="pt">Throughput (sigs/sec, higher is better, log)</text>
+  <line x1="646.0" y1="106" x2="646.0" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="646.0" y="263" text-anchor="middle" class="ax">6k</text>
+  <line x1="688.3" y1="106" x2="688.3" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="688.3" y="263" text-anchor="middle" class="ax">25k</text>
+  <line x1="729.3" y1="106" x2="729.3" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="729.3" y="263" text-anchor="middle" class="ax">100k</text>
+  <line x1="770.3" y1="106" x2="770.3" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="770.3" y="263" text-anchor="middle" class="ax">400k</text>
+  <line x1="818.0" y1="106" x2="818.0" y2="248" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="818.0" y="263" text-anchor="middle" class="ax">2M</text>
+  <text x="638" y="125" text-anchor="end" class="lbl">p256 0.13 (1T)</text>
+  <rect x="646" y="113" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="646" y="113" width="7.4" height="16" rx="4" fill="#9ca3af"/>
+  <text x="826" y="125" class="valm">7.7k/s</text>
+  <text x="638" y="153" text-anchor="end" class="lbl">aws-lc-rs 1 (1T)</text>
+  <rect x="646" y="141" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="646" y="141" width="49.5" height="16" rx="4" fill="#d97706"/>
+  <text x="826" y="153" class="valm">31.9k/s</text>
+  <text x="638" y="181" text-anchor="end" class="lbl">ring 0.17 (1T)</text>
+  <rect x="646" y="169" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="646" y="169" width="50.4" height="16" rx="4" fill="#7c3aed"/>
+  <text x="826" y="181" class="valm">32.9k/s</text>
+  <text x="638" y="209" text-anchor="end" class="lblb">warpseal 16-way (1T)</text>
+  <rect x="646" y="197" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="646" y="197" width="99.2" height="16" rx="4" fill="#0891b2"/>
+  <text x="826" y="209" class="val">171k/s</text>
+  <text x="638" y="237" text-anchor="end" class="lblb">warpseal 16-way (16T)</text>
+  <rect x="646" y="225" width="172" height="16" rx="4" fill="#f3f4f6"/>
+  <rect x="646" y="225" width="166.8" height="16" rx="4" fill="#2563eb"/>
+  <text x="826" y="237" class="val">1.68M/s</text>
+</svg>

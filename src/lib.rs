@@ -14,5 +14,8 @@
 //! - [`keccak`]: Single-shot AVX-512VL Keccak-256 and 8-way AVX-512F+VL+BW batched Keccak-256
 //!   with sparse Round 0 and pruned Round 23.
 
+pub(crate) mod safegcd;
+
 pub mod keccak;
 pub mod secp256k1;
+pub mod secp256r1;

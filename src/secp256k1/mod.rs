@@ -13,7 +13,7 @@ pub(crate) mod field;
 pub(crate) mod ifma_16x;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod ifma_8x;
-pub(crate) mod safegcd;
+pub(crate) use crate::safegcd;
 pub(crate) mod scalar;
 pub(crate) mod table;
 

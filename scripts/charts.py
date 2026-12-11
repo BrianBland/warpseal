@@ -248,6 +248,42 @@ def build_all() -> None:
         ("tiny-keccak 2.0", "other"),
     ]
 
+    # 3. NIST P-256 (secp256r1 / P256VERIFY, Zen 5, portable x86-64-v3 binary)
+    p256_left = {
+        "title": "Single-core latency (us/sig, lower is better, log)",
+        "log": True,
+        "ticks": [3.0, 10.0, 30.0, 100.0, 150.0],
+        "tick_labels": [(3.0, "3"), (10.0, "10"), (30.0, "30"), (100.0, "100"), (150.0, "150")],
+        "rows": [
+            ("p256 0.13 (RustCrypto)", 129.63, "129.6 us", "other", False),
+            ("aws-lc-rs 1 (AWS-LC C)", 31.30, "31.30 us", "ref_c", False),
+            ("ring 0.17 (BoringSSL)", 30.35, "30.35 us", "ref_alt", False),
+            ("warpseal 1-way", 30.54, "30.54 us", "warp_1w", True),
+            ("warpseal 16-way IFMA", 5.84, "5.84 us", "warp_batch", True),
+        ],
+    }
+    p256_right = {
+        "title": "Throughput (sigs/sec, higher is better, log)",
+        "log": True,
+        "ticks": [6.0, 25.0, 100.0, 400.0, 2000.0],
+        "tick_labels": [(6.0, "6k"), (25.0, "25k"), (100.0, "100k"), (400.0, "400k"), (2000.0, "2M")],
+        "rows": [
+            ("p256 0.13 (1T)", 7.71, "7.7k/s", "other", False),
+            ("aws-lc-rs 1 (1T)", 31.95, "31.9k/s", "ref_c", False),
+            ("ring 0.17 (1T)", 32.95, "32.9k/s", "ref_alt", False),
+            ("warpseal 16-way (1T)", 171.2, "171k/s", "warp_batch", True),
+            ("warpseal 16-way (16T)", 1680.0, "1.68M/s", "warp_mt", True),
+        ],
+    }
+    p256_legend = [
+        ("warpseal 16T", "warp_mt"),
+        ("warpseal 16-way IFMA", "warp_batch"),
+        ("warpseal 1-way", "warp_1w"),
+        ("aws-lc-rs 1", "ref_c"),
+        ("ring 0.17", "ref_alt"),
+        ("p256 0.13", "other"),
+    ]
+
     for theme in ("light", "dark"):
         (OUT / f"zen5-ecrecover-{theme}.svg").write_text(
             render_dual_panel(
@@ -256,6 +292,16 @@ def build_all() -> None:
                 ec_legend,
                 ec_left,
                 ec_right,
+                theme,
+            )
+        )
+        (OUT / f"zen5-p256-{theme}.svg").write_text(
+            render_dual_panel(
+                "secp256r1 (P256VERIFY) — AMD Ryzen AI MAX+ 395 (Zen 5)",
+                "Portable -C target-cpu=x86-64-v3 binary with runtime dispatch (16-way IFMA: 5.84 us/sig, 1.68M/s on 16T)",
+                p256_legend,
+                p256_left,
+                p256_right,
                 theme,
             )
         )
@@ -269,7 +315,7 @@ def build_all() -> None:
                 theme,
             )
         )
-    print(f"Wrote 4 SVG charts to {OUT}")
+    print(f"Wrote 6 SVG charts to {OUT}")
 
 
 if __name__ == "__main__":
