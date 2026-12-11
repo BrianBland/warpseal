@@ -482,6 +482,107 @@ fn bench_p256verify() {
     );
 }
 
+fn bench_sha256_size<const N: usize>(label: &str, iters: usize) {
+    use sha2::Digest as Sha2Digest;
+
+    let mut rng = StdRng::seed_from_u64(0x54A2_5600 + N as u64);
+    let mut data = vec![[0u8; N]; 1024];
+    for item in &mut data {
+        rng.fill(&mut item[..]);
+    }
+    let mut x16_batches = Vec::with_capacity(64);
+    for b in 0..64 {
+        let mut arr = [[0u8; N]; 16];
+        arr.copy_from_slice(&data[b * 16..b * 16 + 16]);
+        x16_batches.push(arr);
+    }
+
+    // 1. sha2 0.10 (RustCrypto, SHA-NI enabled on x86_64)
+    let t0 = Instant::now();
+    let mut acc = 0u8;
+    for i in 0..iters {
+        let d = sha2::Sha256::digest(&data[i & 1023]);
+        acc ^= d[0];
+    }
+    let ns_sha2 = t0.elapsed().as_secs_f64() * 1e9 / iters as f64;
+    black_box(acc);
+
+    // 2. ring 0.17 (BoringSSL asm)
+    let t0 = Instant::now();
+    let mut acc = 0u8;
+    for i in 0..iters {
+        let d = ring::digest::digest(&ring::digest::SHA256, &data[i & 1023]);
+        acc ^= d.as_ref()[0];
+    }
+    let ns_ring = t0.elapsed().as_secs_f64() * 1e9 / iters as f64;
+    black_box(acc);
+
+    // 3. aws-lc-rs 1 (AWS-LC SHA-NI)
+    let t0 = Instant::now();
+    let mut acc = 0u8;
+    for i in 0..iters {
+        let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &data[i & 1023]);
+        acc ^= d.as_ref()[0];
+    }
+    let ns_awslc = t0.elapsed().as_secs_f64() * 1e9 / iters as f64;
+    black_box(acc);
+
+    // 4. warpseal 1-way (SHA-NI)
+    let t0 = Instant::now();
+    let mut acc = 0u8;
+    for i in 0..iters {
+        let d = warpseal::sha256::sha256(black_box(&data[i & 1023]));
+        acc ^= d[0];
+    }
+    let ns_w1 = t0.elapsed().as_secs_f64() * 1e9 / iters as f64;
+    black_box(acc);
+
+    // 5. warpseal 16-way AVX-512 ZMM
+    let batches = iters / 16;
+    let t0 = Instant::now();
+    let mut acc = 0u8;
+    for i in 0..batches {
+        let out = warpseal::sha256::sha256_fixed_x16(black_box(&x16_batches[i & 63]));
+        acc ^= out[0][0];
+    }
+    let ns_w16 = t0.elapsed().as_secs_f64() * 1e9 / (batches * 16) as f64;
+    black_box(acc);
+
+    println!(
+        "sha256 {:3}  sha2 0.10 (RustCrypto):   {:6.1} ns/h  {:6.1}M/s",
+        label,
+        ns_sha2,
+        1e3 / ns_sha2
+    );
+    println!(
+        "sha256 {:3}  ring 0.17 (BoringSSL):    {:6.1} ns/h  {:6.1}M/s",
+        label,
+        ns_ring,
+        1e3 / ns_ring
+    );
+    println!(
+        "sha256 {:3}  aws-lc-rs 1 (AWS-LC):     {:6.1} ns/h  {:6.1}M/s",
+        label,
+        ns_awslc,
+        1e3 / ns_awslc
+    );
+    println!(
+        "sha256 {:3}  warpseal (1-way SHA-NI):  {:6.1} ns/h  {:6.1}M/s  ({:.2}x vs sha2)",
+        label,
+        ns_w1,
+        1e3 / ns_w1,
+        ns_sha2 / ns_w1
+    );
+    println!(
+        "sha256 {:3}  warpseal (16-way ZMM):    {:6.1} ns/h  {:6.1}M/s  ({:.2}x vs sha2, {:.2}x vs aws-lc)\n",
+        label,
+        ns_w16,
+        1e3 / ns_w16,
+        ns_sha2 / ns_w16,
+        ns_awslc / ns_w16
+    );
+}
+
 fn main() {
     println!(
         "warpseal SOTA benchmark (avx512_ifma={})\n",
@@ -489,6 +590,8 @@ fn main() {
     );
     bench_keccak_size::<32>("32B", 200_000);
     bench_keccak_size::<64>("64B", 200_000);
+    bench_sha256_size::<32>("32B", 400_000);
+    bench_sha256_size::<64>("64B", 400_000);
     bench_ecrecover();
     bench_p256verify();
 }

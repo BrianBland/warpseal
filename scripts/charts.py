@@ -284,6 +284,41 @@ def build_all() -> None:
         ("p256 0.13", "other"),
     ]
 
+    # 4. SHA-256 32B & 64B (Zen 5, portable x86-64-v3 binary, 1 pinned core)
+    sha_left = {
+        "title": "32B SHA-256 latency (ns/hash, lower is better)",
+        "log": False,
+        "ticks": [0.0, 15.0, 30.0, 45.0, 65.0],
+        "tick_labels": [(0.0, "0"), (15.0, "15"), (30.0, "30"), (45.0, "45"), (65.0, "65")],
+        "rows": [
+            ("ring 0.17 (BoringSSL)", 61.1, "61.1 ns", "other", False),
+            ("aws-lc-rs 1 (AWS-LC)", 38.0, "38.0 ns", "ref_c", False),
+            ("sha2 0.10 (RustCrypto)", 34.3, "34.3 ns", "ref_alt", False),
+            ("warpseal 1-way SHA-NI", 17.2, "17.2 ns", "warp_1w", True),
+            ("warpseal 16-way ZMM", 12.3, "12.3 ns", "warp_batch", True),
+        ],
+    }
+    sha_right = {
+        "title": "Single-core throughput (M hashes/sec, higher is better)",
+        "log": False,
+        "ticks": [0.0, 20.0, 40.0, 60.0, 85.0],
+        "tick_labels": [(0.0, "0"), (20.0, "20M"), (40.0, "40M"), (60.0, "60M"), (85.0, "85M")],
+        "rows": [
+            ("ring 0.17 (32B)", 16.4, "16.4M/s", "other", False),
+            ("aws-lc-rs 1 (32B)", 26.3, "26.3M/s", "ref_c", False),
+            ("sha2 0.10 (32B)", 29.2, "29.2M/s", "ref_alt", False),
+            ("warpseal 1-way SHA-NI", 58.1, "58.1M/s", "warp_1w", True),
+            ("warpseal 16-way ZMM", 81.0, "81.0M/s", "warp_batch", True),
+        ],
+    }
+    sha_legend = [
+        ("warpseal 16-way ZMM", "warp_batch"),
+        ("warpseal 1-way SHA-NI", "warp_1w"),
+        ("sha2 0.10", "ref_alt"),
+        ("aws-lc-rs 1", "ref_c"),
+        ("ring 0.17", "other"),
+    ]
+
     for theme in ("light", "dark"):
         (OUT / f"zen5-ecrecover-{theme}.svg").write_text(
             render_dual_panel(
@@ -315,7 +350,17 @@ def build_all() -> None:
                 theme,
             )
         )
-    print(f"Wrote 6 SVG charts to {OUT}")
+        (OUT / f"zen5-sha256-{theme}.svg").write_text(
+            render_dual_panel(
+                "SHA-256 (32B) — AMD Ryzen AI MAX+ 395 (Zen 5)",
+                "Portable -C target-cpu=x86-64-v3 binary with runtime SHA-NI & AVX-512 dispatch (64B: 36.0 ns 1-way, 26.4 ns 16-way)",
+                sha_legend,
+                sha_left,
+                sha_right,
+                theme,
+            )
+        )
+    print(f"Wrote 8 SVG charts to {OUT}")
 
 
 if __name__ == "__main__":

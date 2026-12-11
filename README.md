@@ -12,7 +12,8 @@
 - **`secp256k1` `ecrecover`**: **3.06 µs/sig** 16-way IFMA (**7.5×** vs `secp256k1` C, **36×** vs `k256`), **2.26M sig/s** on 16 threads, **17.69 µs** 1-way native (`19.03 µs` `x86-64-v3`).
 - **`secp256r1` (`P256VERIFY`)**: **5.84 µs/sig** 16-way IFMA (**5.4×** vs `aws-lc-rs`, **5.2×** vs `ring`, **22×** vs `p256`), **1.68M sig/s** on 16 threads, **30.54 µs** 1-way (matching `aws-lc-rs`/`ring` asm).
 - **Keccak-256 (32B)**: **18.7 ns/hash** 8-way ZMM (`53.6M/s`, **10.7×–13.9×** vs `keccak-asm 0.1.9`) and **147.6 ns/hash** 1-way (**1.35×–1.76×** vs `keccak-asm`).
-- **Portable runtime dispatch**: standard `-C target-cpu=x86-64-v3` binaries dispatch BMI2+ADX, AVX-512VL, and AVX-512 IFMA automatically, with portable fallbacks on ARM64 and older x86-64 CPUs.
+- **SHA-256 (32B)**: **12.3 ns/hash** 16-way ZMM (`81.0M/s`, **2.8×** vs `sha2`, **3.1×** vs `aws-lc-rs`, **5.0×** vs `ring`) and **17.2 ns/hash** 1-way SHA-NI (**2.0×** vs `sha2`).
+- **Portable runtime dispatch**: standard `-C target-cpu=x86-64-v3` binaries dispatch BMI2+ADX, SHA-NI, AVX-512VL, and AVX-512 IFMA automatically, with portable fallbacks on ARM64 and older x86-64 CPUs.
 
 > **Variable-time public inputs only.** Do not pass secret keys, private nonces, or confidential witness data to `warpseal`.
 
@@ -70,6 +71,21 @@ Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** against `secp256k1 0.33.1
 | `warpseal` 1-way (AVX-512VL) | **147.6 ns/h** | **151.1 ns/h** | **147.9 ns/h** | **1.76× / 1.35×** |
 | `warpseal` 8-way (AVX-512 ZMM) | **18.7 ns/h** (`53.6M/s`) | **19.0 ns/h** (`52.7M/s`) | **28.9 ns/h** (`34.6M/s`) | **13.9× / 10.7×** |
 
+### SHA-256 (32B & 64B)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brianbland/warpseal/main/docs/charts/zen5-sha256-dark.svg">
+  <img alt="Zen 5 32B SHA-256 latency and throughput comparison" src="https://raw.githubusercontent.com/brianbland/warpseal/main/docs/charts/zen5-sha256-light.svg">
+</picture>
+
+| Implementation | 32B (`x86-64-v3`) | 64B (`x86-64-v3`) | vs `sha2` (32B) | vs `aws-lc-rs` (32B) |
+|---|---:|---:|---:|---:|
+| `ring 0.17` (BoringSSL) | 61.1 ns/h (`16.4M/s`) | 88.8 ns/h (`11.3M/s`) | 0.56× | 0.62× |
+| `aws-lc-rs 1` (AWS-LC) | 38.0 ns/h (`26.3M/s`) | 54.6 ns/h (`18.3M/s`) | 0.90× | 1.00× |
+| `sha2 0.10` (RustCrypto) | 34.3 ns/h (`29.2M/s`) | 56.8 ns/h (`17.6M/s`) | 1.00× | 1.11× |
+| `warpseal` 1-way (SHA-NI) | **17.2 ns/h** (`58.1M/s`) | **36.0 ns/h** (`27.8M/s`) | **1.99×** | **2.21×** |
+| `warpseal` 16-way (AVX-512 ZMM) | **12.3 ns/h** (`81.0M/s`) | **26.4 ns/h** (`37.8M/s`) | **2.78×** | **3.08×** |
+
 Reproduce:
 
 ```bash
@@ -100,6 +116,10 @@ let precompile_ok: bool = p256verify_precompile(&evm_0x0100_input);
 // Keccak-256 (1-way AVX-512VL and 8-way AVX-512 ZMM)
 let digest: [u8; 32] = keccak256(b"hello warpseal");
 let digests: [[u8; 32]; 8] = keccak256_fixed_x8(&eight_32byte_keys);
+
+// SHA-256 (1-way hardware SHA-NI and 16-way AVX-512 ZMM)
+let sha: [u8; 32] = warpseal::sha256::sha256(b"hello warpseal");
+let shas: [[u8; 32]; 16] = warpseal::sha256::sha256_fixed_x16(&sixteen_32byte_keys);
 ```
 
 ---
@@ -122,12 +142,14 @@ src/
 │   ├── ecmul.rs           # 1-way GLV 4-stream Strauss-Shamir wNAF with co-Z R table
 │   ├── ifma_8x.rs         # 8-way AVX-512 IFMA (5x52 limbs) batched recovery
 │   └── ifma_16x.rs        # 16-way (2x8 interleaved) AVX-512 IFMA, branchless select/gather/Booth
-└── secp256r1/
-    ├── mod.rs             # Public API, RIP-7212/EIP-7951 precompile, differential & edge-case tests
-    ├── field.rs           # 4x64 Montgomery F_p with Gueron-Krasnov BMI2+ADX inline assembly
-    ├── scalar.rs          # 4x64 Montgomery scalar mod n + SafeGCD inverse
-    ├── ecmul.rs           # 1-way a=-3 dbl-2001-b + wNAF + odd-only Q table + projective X check
-    └── ifma_16x.rs        # 16-way (2x8) AVX-512 IFMA 5x52 sparse Montgomery + zero-IFMA fold_256
+├── secp256r1/
+│   ├── mod.rs             # Public API, RIP-7212/EIP-7951 precompile, differential & edge-case tests
+│   ├── field.rs           # 4x64 Montgomery F_p with Gueron-Krasnov BMI2+ADX inline assembly
+│   ├── scalar.rs          # 4x64 Montgomery scalar mod n + SafeGCD inverse
+│   ├── ecmul.rs           # 1-way a=-3 dbl-2001-b + wNAF + odd-only Q table + projective X check
+│   └── ifma_16x.rs        # 16-way (2x8) AVX-512 IFMA 5x52 sparse Montgomery + zero-IFMA fold_256
+└── sha256/
+    └── mod.rs             # 1-way hardware SHA-NI + 16-way AVX-512 ZMM (vpternlogd + vprord)
 ```
 
 ## Verification
@@ -141,7 +163,7 @@ src/
 
 - `ed25519` 16-way AVX-512 IFMA batch verification
 - `bn254` & `bls12-381` precompile / pairing acceleration
-- `sha256` (SHA-NI + 16-way AVX-512 multi-buffer) & `blake2b`
+- `blake2b` (`BLAKE2F` precompile `0x09`)
 - ARM64 (`sha3` / NEON) backends
 
 ## License
