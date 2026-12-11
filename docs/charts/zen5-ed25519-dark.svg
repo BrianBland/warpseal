@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="320" viewBox="0 0 920 320" role="img" aria-label="Ed25519 verify — AMD Ryzen AI MAX+ 395 (Zen 5)">
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="292" viewBox="0 0 920 292" role="img" aria-label="Ed25519 verify — AMD Ryzen AI MAX+ 395 (Zen 5)">
   <style>
     .t { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #f0f6fc; font-weight: 700; font-size: 16px; }
     .sub { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #9ca3af; font-size: 12px; }
@@ -10,19 +10,17 @@
     .ax { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #8b949e; font-size: 10.5px; }
     .leg { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #9ca3af; font-size: 11px; }
   </style>
-  <rect x="0.5" y="0.5" width="919" height="319" rx="14" fill="#161b22" stroke="#30363d"/>
+  <rect x="0.5" y="0.5" width="919" height="291" rx="14" fill="#161b22" stroke="#30363d"/>
   <text x="24" y="34" class="t">Ed25519 verify — AMD Ryzen AI MAX+ 395 (Zen 5)</text>
-  <text x="24" y="53" class="sub">Portable -C target-cpu=x86-64-v3 binary; warpseal returns exact per-sig [bool; 16] (2.00M sig/s on 16T)</text>
-  <rect x="24.0" y="66" width="10" height="10" rx="2.5" fill="#60a5fa"/>
-  <text x="38.0" y="75" class="leg">warpseal 16T</text>
-  <rect x="122.9" y="66" width="10" height="10" rx="2.5" fill="#22d3ee"/>
-  <text x="136.9" y="75" class="leg">warpseal 16-way IFMA (exact [bool; 16])</text>
-  <rect x="358.0" y="66" width="10" height="10" rx="2.5" fill="#fbbf24"/>
-  <text x="372.0" y="75" class="leg">aws-lc-rs 1</text>
-  <rect x="449.5" y="66" width="10" height="10" rx="2.5" fill="#a78bfa"/>
-  <text x="463.5" y="75" class="leg">ed25519-dalek 2 (*all-or-nothing)</text>
-  <rect x="655.5" y="66" width="10" height="10" rx="2.5" fill="#6b7280"/>
-  <text x="669.5" y="75" class="leg">ring 0.17</text>
+  <text x="24" y="53" class="sub">Portable -C target-cpu=x86-64-v3 binary; exact [bool; 16]; right: 16T warm pool (32T SMT: 2.23M/s vs 693k/s aws-lc / 1.27M/s dalek*)</text>
+  <rect x="24.0" y="66" width="10" height="10" rx="2.5" fill="#22d3ee"/>
+  <text x="38.0" y="75" class="leg">warpseal 16-way IFMA (exact [bool; 16])</text>
+  <rect x="259.1" y="66" width="10" height="10" rx="2.5" fill="#fbbf24"/>
+  <text x="273.1" y="75" class="leg">aws-lc-rs 1</text>
+  <rect x="350.6" y="66" width="10" height="10" rx="2.5" fill="#a78bfa"/>
+  <text x="364.6" y="75" class="leg">ed25519-dalek 2 (*all-or-nothing)</text>
+  <rect x="556.6" y="66" width="10" height="10" rx="2.5" fill="#6b7280"/>
+  <text x="570.6" y="75" class="leg">ring 0.17</text>
   <text x="24" y="96" class="pt">Single-core latency (us/sig, lower is better, log)</text>
   <line x1="198.0" y1="106" x2="198.0" y2="248" stroke="#21262d" stroke-width="1"/>
   <text x="198.0" y="263" text-anchor="middle" class="ax">3</text>
@@ -54,39 +52,33 @@
   <rect x="198" y="225" width="172" height="16" rx="4" fill="#21262d"/>
   <rect x="198" y="225" width="35.3" height="16" rx="4" fill="#22d3ee"/>
   <text x="378" y="237" class="val">4.97 us</text>
-  <text x="472" y="96" class="pt">Throughput (sigs/sec, higher is better, log)</text>
-  <line x1="646.0" y1="106" x2="646.0" y2="276" stroke="#21262d" stroke-width="1"/>
-  <text x="646.0" y="291" text-anchor="middle" class="ax">30k</text>
-  <line x1="685.3" y1="106" x2="685.3" y2="276" stroke="#21262d" stroke-width="1"/>
-  <text x="685.3" y="291" text-anchor="middle" class="ax">80k</text>
-  <line x1="722.0" y1="106" x2="722.0" y2="276" stroke="#21262d" stroke-width="1"/>
-  <text x="722.0" y="291" text-anchor="middle" class="ax">200k</text>
-  <line x1="766.0" y1="106" x2="766.0" y2="276" stroke="#21262d" stroke-width="1"/>
-  <text x="766.0" y="291" text-anchor="middle" class="ax">600k</text>
-  <line x1="818.0" y1="106" x2="818.0" y2="276" stroke="#21262d" stroke-width="1"/>
-  <text x="818.0" y="291" text-anchor="middle" class="ax">2.2M</text>
-  <text x="638" y="125" text-anchor="end" class="lbl">ring 0.17 (1T)</text>
+  <text x="472" y="96" class="pt">16-core threadpool (16T vs 16T, sigs/sec, higher is better, log)</text>
+  <line x1="646.0" y1="106" x2="646.0" y2="248" stroke="#21262d" stroke-width="1"/>
+  <text x="646.0" y="263" text-anchor="middle" class="ax">200k</text>
+  <line x1="711.7" y1="106" x2="711.7" y2="248" stroke="#21262d" stroke-width="1"/>
+  <text x="711.7" y="263" text-anchor="middle" class="ax">500k</text>
+  <line x1="768.3" y1="106" x2="768.3" y2="248" stroke="#21262d" stroke-width="1"/>
+  <text x="768.3" y="263" text-anchor="middle" class="ax">1.1M</text>
+  <line x1="818.0" y1="106" x2="818.0" y2="248" stroke="#21262d" stroke-width="1"/>
+  <text x="818.0" y="263" text-anchor="middle" class="ax">2.2M</text>
+  <text x="638" y="125" text-anchor="end" class="lbl">ring 0.17 (16T)</text>
   <rect x="646" y="113" width="172" height="16" rx="4" fill="#21262d"/>
-  <rect x="646" y="113" width="7.4" height="16" rx="4" fill="#6b7280"/>
-  <text x="826" y="125" class="valm">36.1k/s</text>
-  <text x="638" y="153" text-anchor="end" class="lbl">ed25519-dalek 2 (1T)</text>
+  <rect x="646" y="113" width="51.8" height="16" rx="4" fill="#6b7280"/>
+  <text x="826" y="125" class="valm">412k/s</text>
+  <text x="638" y="153" text-anchor="end" class="lbl">aws-lc-rs 1 (16T)</text>
   <rect x="646" y="141" width="172" height="16" rx="4" fill="#21262d"/>
-  <rect x="646" y="141" width="12.2" height="16" rx="4" fill="#a78bfa"/>
-  <text x="826" y="153" class="valm">40.7k/s</text>
-  <text x="638" y="181" text-anchor="end" class="lbl">aws-lc-rs 1 (1T)</text>
+  <rect x="646" y="141" width="73.6" height="16" rx="4" fill="#fbbf24"/>
+  <text x="826" y="153" class="valm">558k/s</text>
+  <text x="638" y="181" text-anchor="end" class="lbl">ed25519-dalek 2 (16T)</text>
   <rect x="646" y="169" width="172" height="16" rx="4" fill="#21262d"/>
-  <rect x="646" y="169" width="20.6" height="16" rx="4" fill="#fbbf24"/>
-  <text x="826" y="181" class="valm">50.2k/s</text>
-  <text x="638" y="209" text-anchor="end" class="lbl">dalek 2 batch16* (1T)</text>
+  <rect x="646" y="169" width="73.8" height="16" rx="4" fill="#a78bfa"/>
+  <text x="826" y="181" class="valm">560k/s</text>
+  <text x="638" y="209" text-anchor="end" class="lbl">dalek 2 batch16* (16T)</text>
   <rect x="646" y="197" width="172" height="16" rx="4" fill="#21262d"/>
-  <rect x="646" y="197" width="45.6" height="16" rx="4" fill="#a78bfa"/>
-  <text x="826" y="209" class="valm">93.7k/s</text>
-  <text x="638" y="237" text-anchor="end" class="lblb">warpseal 16-way (1T)</text>
+  <rect x="646" y="197" width="115.5" height="16" rx="4" fill="#a78bfa"/>
+  <text x="826" y="209" class="valm">1.00M/s</text>
+  <text x="638" y="237" text-anchor="end" class="lblb">warpseal 16-way (16T)</text>
   <rect x="646" y="225" width="172" height="16" rx="4" fill="#21262d"/>
-  <rect x="646" y="225" width="76.2" height="16" rx="4" fill="#22d3ee"/>
-  <text x="826" y="237" class="val">201k/s</text>
-  <text x="638" y="265" text-anchor="end" class="lblb">warpseal 16-way (16T)</text>
-  <rect x="646" y="253" width="172" height="16" rx="4" fill="#21262d"/>
-  <rect x="646" y="253" width="168.2" height="16" rx="4" fill="#60a5fa"/>
-  <text x="826" y="265" class="val">2.00M/s</text>
+  <rect x="646" y="225" width="157.1" height="16" rx="4" fill="#22d3ee"/>
+  <text x="826" y="237" class="val">1.79M/s</text>
 </svg>

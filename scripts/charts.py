@@ -189,21 +189,19 @@ def build_all() -> None:
         ],
     }
     ec_right = {
-        "title": "Throughput (sigs/sec, higher is better, log)",
+        "title": "16-core threadpool (16T vs 16T, sigs/sec, higher is better, log)",
         "log": True,
-        "ticks": [8.0, 30.0, 100.0, 400.0, 2500.0],
-        "tick_labels": [(8.0, "8k"), (30.0, "30k"), (100.0, "100k"), (400.0, "400k"), (2500.0, "2.5M")],
+        "ticks": [50.0, 200.0, 800.0, 3500.0],
+        "tick_labels": [(50.0, "50k"), (200.0, "200k"), (800.0, "800k"), (3500.0, "3.5M")],
         "rows": [
-            ("k256 0.13 (1T)", 9.05, "9.1k/s", "other", False),
-            ("libsecp256k1 0.7 (1T)", 10.19, "10.2k/s", "ref_alt", False),
-            ("secp256k1 0.33 C (1T)", 43.46, "43.5k/s", "ref_c", False),
-            ("warpseal 1-way (1T)", 52.55, "52.5k/s", "warp_1w", True),
-            ("warpseal 16-way (1T)", 330.3, "330k/s", "warp_batch", True),
-            ("warpseal 16-way (16T)", 2260.0, "2.26M/s", "warp_mt", True),
+            ("k256 0.13 (16T)", 113.5, "114k/s", "other", False),
+            ("libsecp256k1 0.7 (16T)", 131.6, "132k/s", "ref_alt", False),
+            ("secp256k1 0.33 C (16T)", 474.3, "474k/s", "ref_c", False),
+            ("warpseal 1-way (16T)", 599.2, "599k/s", "warp_1w", True),
+            ("warpseal 16-way (16T)", 3107.5, "3.11M/s", "warp_batch", True),
         ],
     }
     ec_legend = [
-        ("warpseal 16T", "warp_mt"),
         ("warpseal IFMA batch", "warp_batch"),
         ("warpseal 1-way", "warp_1w"),
         ("secp256k1 C", "ref_c"),
@@ -252,8 +250,8 @@ def build_all() -> None:
     p256_left = {
         "title": "Single-core latency (us/sig, lower is better, log)",
         "log": True,
-        "ticks": [3.0, 10.0, 30.0, 100.0, 150.0],
-        "tick_labels": [(3.0, "3"), (10.0, "10"), (30.0, "30"), (100.0, "100"), (150.0, "150")],
+        "ticks": [3.0, 10.0, 30.0, 150.0],
+        "tick_labels": [(3.0, "3"), (10.0, "10"), (30.0, "30"), (150.0, "150")],
         "rows": [
             ("p256 0.13 (RustCrypto)", 129.63, "129.6 us", "other", False),
             ("aws-lc-rs 1 (AWS-LC C)", 31.30, "31.30 us", "ref_c", False),
@@ -263,20 +261,19 @@ def build_all() -> None:
         ],
     }
     p256_right = {
-        "title": "Throughput (sigs/sec, higher is better, log)",
+        "title": "16-core threadpool (16T vs 16T, sigs/sec, higher is better, log)",
         "log": True,
-        "ticks": [6.0, 25.0, 100.0, 400.0, 2000.0],
-        "tick_labels": [(6.0, "6k"), (25.0, "25k"), (100.0, "100k"), (400.0, "400k"), (2000.0, "2M")],
+        "ticks": [50.0, 150.0, 500.0, 2200.0],
+        "tick_labels": [(50.0, "50k"), (150.0, "150k"), (500.0, "500k"), (2200.0, "2.2M")],
         "rows": [
-            ("p256 0.13 (1T)", 7.71, "7.7k/s", "other", False),
-            ("aws-lc-rs 1 (1T)", 31.95, "31.9k/s", "ref_c", False),
-            ("ring 0.17 (1T)", 32.95, "32.9k/s", "ref_alt", False),
-            ("warpseal 16-way (1T)", 171.2, "171k/s", "warp_batch", True),
-            ("warpseal 16-way (16T)", 1680.0, "1.68M/s", "warp_mt", True),
+            ("p256 0.13 (16T)", 93.6, "93.6k/s", "other", False),
+            ("ring 0.17 (16T)", 338.3, "338k/s", "ref_alt", False),
+            ("aws-lc-rs 1 (16T)", 373.1, "373k/s", "ref_c", False),
+            ("warpseal 1-way (16T)", 374.3, "374k/s", "warp_1w", True),
+            ("warpseal 16-way (16T)", 1865.3, "1.87M/s", "warp_batch", True),
         ],
     }
     p256_legend = [
-        ("warpseal 16T", "warp_mt"),
         ("warpseal 16-way IFMA", "warp_batch"),
         ("warpseal 1-way", "warp_1w"),
         ("aws-lc-rs 1", "ref_c"),
@@ -334,21 +331,19 @@ def build_all() -> None:
         ],
     }
     ed_right = {
-        "title": "Throughput (sigs/sec, higher is better, log)",
+        "title": "16-core threadpool (16T vs 16T, sigs/sec, higher is better, log)",
         "log": True,
-        "ticks": [30.0, 80.0, 200.0, 600.0, 2200.0],
-        "tick_labels": [(30.0, "30k"), (80.0, "80k"), (200.0, "200k"), (600.0, "600k"), (2200.0, "2.2M")],
+        "ticks": [200.0, 500.0, 1100.0, 2200.0],
+        "tick_labels": [(200.0, "200k"), (500.0, "500k"), (1100.0, "1.1M"), (2200.0, "2.2M")],
         "rows": [
-            ("ring 0.17 (1T)", 36.1, "36.1k/s", "other", False),
-            ("ed25519-dalek 2 (1T)", 40.7, "40.7k/s", "ref_alt", False),
-            ("aws-lc-rs 1 (1T)", 50.2, "50.2k/s", "ref_c", False),
-            ("dalek 2 batch16* (1T)", 93.7, "93.7k/s", "ref_alt", False),
-            ("warpseal 16-way (1T)", 201.3, "201k/s", "warp_batch", True),
-            ("warpseal 16-way (16T)", 2003.0, "2.00M/s", "warp_mt", True),
+            ("ring 0.17 (16T)", 411.5, "412k/s", "other", False),
+            ("aws-lc-rs 1 (16T)", 558.4, "558k/s", "ref_c", False),
+            ("ed25519-dalek 2 (16T)", 559.6, "560k/s", "ref_alt", False),
+            ("dalek 2 batch16* (16T)", 1001.1, "1.00M/s", "ref_alt", False),
+            ("warpseal 16-way (16T)", 1786.5, "1.79M/s", "warp_batch", True),
         ],
     }
     ed_legend = [
-        ("warpseal 16T", "warp_mt"),
         ("warpseal 16-way IFMA (exact [bool; 16])", "warp_batch"),
         ("aws-lc-rs 1", "ref_c"),
         ("ed25519-dalek 2 (*all-or-nothing)", "ref_alt"),
@@ -359,7 +354,7 @@ def build_all() -> None:
         (OUT / f"zen5-ecrecover-{theme}.svg").write_text(
             render_dual_panel(
                 "secp256k1 ecrecover — AMD Ryzen AI MAX+ 395 (Zen 5)",
-                "Portable -C target-cpu=x86-64-v3 binary with runtime dispatch (native 1-way: 17.69 us, 16-way: 2.98 us)",
+                "Portable -C target-cpu=x86-64-v3 binary; left: 1T pinned core, right: 16T warm pool (32T SMT: 4.06M/s vs 628k/s C = 6.46x)",
                 ec_legend,
                 ec_left,
                 ec_right,
@@ -369,7 +364,7 @@ def build_all() -> None:
         (OUT / f"zen5-p256-{theme}.svg").write_text(
             render_dual_panel(
                 "secp256r1 (P256VERIFY) — AMD Ryzen AI MAX+ 395 (Zen 5)",
-                "Portable -C target-cpu=x86-64-v3 binary with runtime dispatch (16-way IFMA: 5.84 us/sig, 1.68M/s on 16T)",
+                "Portable -C target-cpu=x86-64-v3 binary; left: 1T pinned core, right: 16T warm pool (32T SMT: 2.24M/s vs 438k/s aws-lc = 5.12x)",
                 p256_legend,
                 p256_left,
                 p256_right,
@@ -379,7 +374,7 @@ def build_all() -> None:
         (OUT / f"zen5-ed25519-{theme}.svg").write_text(
             render_dual_panel(
                 "Ed25519 verify — AMD Ryzen AI MAX+ 395 (Zen 5)",
-                "Portable -C target-cpu=x86-64-v3 binary; warpseal returns exact per-sig [bool; 16] (2.00M sig/s on 16T)",
+                "Portable -C target-cpu=x86-64-v3 binary; exact [bool; 16]; right: 16T warm pool (32T SMT: 2.23M/s vs 693k/s aws-lc / 1.27M/s dalek*)",
                 ed_legend,
                 ed_left,
                 ed_right,

@@ -12,6 +12,7 @@ use secp256k1::{
 };
 use std::hint::black_box;
 use std::time::Instant;
+use std::sync::{Arc, Barrier};
 use tiny_keccak::{Hasher, Keccak};
 
 #[cfg(target_arch = "x86_64")]
@@ -24,6 +25,37 @@ fn rdtsc() -> u64 {
 #[inline(always)]
 fn rdtsc() -> u64 {
     0
+}
+
+/// Runs `f(tid, threads)` on a warm, persistent `Barrier`-synchronized threadpool
+/// (1 warmup round + `rounds` timed rounds), eliminating OS thread-spawn overhead.
+fn run_pool<F: Fn(usize, usize) + Send + Sync>(threads: usize, rounds: usize, f: F) -> f64 {
+    let f = Arc::new(f);
+    let b_start = Arc::new(Barrier::new(threads + 1));
+    let b_end = Arc::new(Barrier::new(threads + 1));
+    std::thread::scope(|sc| {
+        for t in 0..threads {
+            let f = Arc::clone(&f);
+            let bs = Arc::clone(&b_start);
+            let be = Arc::clone(&b_end);
+            sc.spawn(move || {
+                for _ in 0..=rounds {
+                    bs.wait();
+                    f(t, threads);
+                    be.wait();
+                }
+            });
+        }
+        b_start.wait();
+        b_end.wait();
+
+        let t0 = Instant::now();
+        for _ in 0..rounds {
+            b_start.wait();
+            b_end.wait();
+        }
+        t0.elapsed().as_secs_f64() / rounds as f64
+    })
 }
 
 fn ref_tiny_keccak256(data: &[u8]) -> [u8; 32] {
@@ -244,56 +276,96 @@ fn bench_ecrecover() {
         k_us / w16_us
     );
 
-    // Batched throughput (16,384 signatures): 1 thread vs 16 threads
+    // Apples-to-apples multi-core throughput (16,384 signatures, warm persistent threadpool)
     let block_n = 16_384usize;
     let b_msgs: Vec<[u8; 32]> = (0..block_n).map(|i| msgs[i & (n_sigs - 1)]).collect();
     let b_sigs: Vec<[u8; 64]> = (0..block_n).map(|i| compacts[i & (n_sigs - 1)]).collect();
     let b_vs: Vec<u8> = (0..block_n).map(|i| recids[i & (n_sigs - 1)]).collect();
-    let mut b_out = vec![None; block_n];
 
-    let t0 = Instant::now();
-    warpseal::secp256k1::ecrecover_batch(&b_msgs, &b_sigs, &b_vs, &mut b_out);
-    let ms_1c = t0.elapsed().as_secs_f64() * 1e3;
-    black_box(&b_out);
-
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get().min(16))
+    let avail = std::thread::available_parallelism()
+        .map(|n| n.get())
         .unwrap_or(1);
-    let chunk = block_n.div_ceil(threads);
-    let t0 = Instant::now();
-    std::thread::scope(|sc| {
-        for ((mc, sc_chunk), vc) in b_msgs
-            .chunks(chunk)
-            .zip(b_sigs.chunks(chunk))
-            .zip(b_vs.chunks(chunk))
-        {
-            sc.spawn(move || {
-                let mut local = vec![None; mc.len()];
-                warpseal::secp256k1::ecrecover_batch(mc, sc_chunk, vc, &mut local);
-                black_box(local);
-            });
+    let mut thread_counts = vec![avail.min(16)];
+    if avail >= 32 {
+        thread_counts.push(32);
+    }
+    println!("\n--- Multi-core secp256k1 ecrecover (16,384 sigs, warm threadpool, same T vs same T) ---");
+    for threads in thread_counts {
+        if threads <= 1 {
+            continue;
         }
-    });
-    let ms_mt = t0.elapsed().as_secs_f64() * 1e3;
-
-    println!("\n--- Batched throughput (16,384 signatures) ---");
-    println!(
-        "  secp256k1 0.33 C (1 thread, est):    {:6.2} ms  ({:.2} us/sig)",
-        c_us * block_n as f64 / 1e3,
-        c_us
-    );
-    println!(
-        "  warpseal batch (1 thread):           {:6.2} ms  ({:.2} us/sig)",
-        ms_1c,
-        ms_1c * 1e3 / block_n as f64
-    );
-    println!(
-        "  warpseal batch ({:2} threads):         {:6.2} ms  ({:.2} us/sig, {:.2}M sig/s)",
-        threads,
-        ms_mt,
-        ms_mt * 1e3 / block_n as f64,
-        block_n as f64 / (ms_mt * 1e3)
-    );
+        let s_k256 = run_pool(threads, 2, |tid, nt| {
+            let lo = tid * block_n / nt;
+            let hi = (tid + 1) * block_n / nt;
+            let mut acc = 0u8;
+            for i in lo..hi {
+                let j = i & (n_sigs - 1);
+                let sig = K256Sig::from_slice(&compacts[j]).unwrap();
+                let rid = K256RecId::from_byte(recids[j]).unwrap();
+                let vk = VerifyingKey::recover_from_prehash(&msgs[j], &sig, rid).unwrap();
+                let u = vk.to_encoded_point(false);
+                acc ^= warpseal::keccak::keccak256(&u.as_bytes()[1..])[31];
+            }
+            black_box(acc);
+        });
+        let s_lib = run_pool(threads, 2, |tid, nt| {
+            let lo = tid * block_n / nt;
+            let hi = (tid + 1) * block_n / nt;
+            let mut acc = 0u8;
+            for i in lo..hi {
+                let j = i & (n_sigs - 1);
+                let msg = libsecp256k1::Message::parse(&msgs[j]);
+                let sig = libsecp256k1::Signature::parse_standard(&compacts[j]).unwrap();
+                let rid = libsecp256k1::RecoveryId::parse(recids[j]).unwrap();
+                let pk = libsecp256k1::recover(&msg, &sig, &rid).unwrap();
+                let u = pk.serialize();
+                acc ^= warpseal::keccak::keccak256(&u[1..])[31];
+            }
+            black_box(acc);
+        });
+        let s_c = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * block_n / nt;
+            let hi = (tid + 1) * block_n / nt;
+            let mut acc = 0u8;
+            for i in lo..hi {
+                let j = i & (n_sigs - 1);
+                let rid = RecoveryId::try_from(recids[j] as i32).unwrap();
+                let sig = RecoverableSignature::from_compact(&compacts[j], rid).unwrap();
+                let pk = sig.recover_ecdsa(Message::from_digest(msgs[j])).unwrap();
+                let u = pk.serialize_uncompressed();
+                let pk64: &[u8; 64] = u[1..65].try_into().unwrap();
+                acc ^= warpseal::keccak::keccak256_64_address(pk64)[0];
+            }
+            black_box(acc);
+        });
+        let s_w1 = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * block_n / nt;
+            let hi = (tid + 1) * block_n / nt;
+            let mut acc = 0u8;
+            for i in lo..hi {
+                if let Some(a) = warpseal::secp256k1::ecrecover_address(&b_msgs[i], &b_sigs[i], b_vs[i]) {
+                    acc ^= a[0];
+                }
+            }
+            black_box(acc);
+        });
+        let s_w16 = run_pool(threads, 8, |tid, nt| {
+            let chunk = ((block_n / nt) + 15) & !15;
+            let lo = (tid * chunk).min(block_n);
+            let hi = ((tid + 1) * chunk).min(block_n);
+            if lo < hi {
+                let mut local = vec![None; hi - lo];
+                warpseal::secp256k1::ecrecover_batch(&b_msgs[lo..hi], &b_sigs[lo..hi], &b_vs[lo..hi], &mut local);
+                black_box(local);
+            }
+        });
+        let kps = |s: f64| block_n as f64 / s / 1e3;
+        println!("  [{}T] k256 0.13:           {:6.2} ms  ({:7.1}k/s)", threads, s_k256 * 1e3, kps(s_k256));
+        println!("  [{}T] libsecp256k1 0.7:    {:6.2} ms  ({:7.1}k/s)", threads, s_lib * 1e3, kps(s_lib));
+        println!("  [{}T] secp256k1 0.33 C:    {:6.2} ms  ({:7.1}k/s)  (1.00x)", threads, s_c * 1e3, kps(s_c));
+        println!("  [{}T] warpseal 1-way:      {:6.2} ms  ({:7.1}k/s)  ({:.2}x vs C)", threads, s_w1 * 1e3, kps(s_w1), s_c / s_w1);
+        println!("  [{}T] warpseal 16-way:     {:6.2} ms  ({:7.1}k/s, {:.2}M/s, {:.2}x vs C@{}T)", threads, s_w16 * 1e3, kps(s_w16), block_n as f64 / s_w16 / 1e6, s_c / s_w16, threads);
+    }
 }
 
 fn bench_p256verify() {
@@ -428,58 +500,88 @@ fn bench_p256verify() {
         us_p256 / us_w16
     );
 
-    // 6. Batched P-256 throughput (16,384 signatures, 1T & 16T)
+    // 6. Apples-to-apples multi-core P-256 throughput (16,384 signatures, warm persistent threadpool)
     let pb_n = 16_384usize;
     let pb_m: Vec<[u8; 32]> = (0..pb_n).map(|i| p_hashes[i & (n_p256 - 1)]).collect();
     let pb_s: Vec<[u8; 64]> = (0..pb_n).map(|i| p_sigs[i & (n_p256 - 1)]).collect();
     let pb_p: Vec<[u8; 64]> = (0..pb_n).map(|i| p_pubs[i & (n_p256 - 1)]).collect();
-    let mut pb_out = vec![false; pb_n];
-    let t0 = Instant::now();
-    warpseal::secp256r1::verify_batch(&pb_m, &pb_s, &pb_p, &mut pb_out);
-    let dt_1t = t0.elapsed();
-    assert!(pb_out.iter().all(|&x| x));
 
-    let threads = std::thread::available_parallelism()
+    let avail = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
-        .min(16);
-    let chunk = (pb_n / threads + 15) & !15;
-    let t0 = Instant::now();
-    std::thread::scope(|sc| {
-        for t in 0..threads {
-            let lo = (t * chunk).min(pb_n);
-            let hi = ((t + 1) * chunk).min(pb_n);
-            if lo >= hi {
-                continue;
-            }
-            let (ms, ss, ps) = (&pb_m[lo..hi], &pb_s[lo..hi], &pb_p[lo..hi]);
-            sc.spawn(move || {
-                let mut local = vec![false; hi - lo];
-                warpseal::secp256r1::verify_batch(ms, ss, ps, &mut local);
-                black_box(local);
-            });
+        .unwrap_or(1);
+    let mut thread_counts = vec![avail.min(16)];
+    if avail >= 32 {
+        thread_counts.push(32);
+    }
+    println!("\n--- Multi-core secp256r1 P256VERIFY (16,384 sigs, warm threadpool, same T vs same T) ---");
+    for threads in thread_counts {
+        if threads <= 1 {
+            continue;
         }
-    });
-    let dt_mt = t0.elapsed();
-    println!();
-    println!("--- Batched secp256r1 throughput (16,384 signatures) ---");
-    println!(
-        "  aws-lc-rs 1 (1 thread, est):      {:8.2} ms  ({:.2} us/sig)",
-        us_awslc * pb_n as f64 / 1e3,
-        us_awslc
-    );
-    println!(
-        "  warpseal batch (1 thread):        {:8.2} ms  ({:.2} us/sig)",
-        dt_1t.as_secs_f64() * 1e3,
-        dt_1t.as_secs_f64() * 1e6 / pb_n as f64,
-    );
-    println!(
-        "  warpseal batch ({:2} threads):      {:8.2} ms  ({:.2} us/sig, {:.2}M sig/s)",
-        threads,
-        dt_mt.as_secs_f64() * 1e3,
-        dt_mt.as_secs_f64() * 1e6 / pb_n as f64,
-        pb_n as f64 / dt_mt.as_secs_f64() / 1e6,
-    );
+        let s_p256 = run_pool(threads, 2, |tid, nt| {
+            let lo = tid * pb_n / nt;
+            let hi = (tid + 1) * pb_n / nt;
+            let mut ok = 0usize;
+            for i in lo..hi {
+                let j = i & (n_p256 - 1);
+                ok += p_vks[j].verify_prehash(&p_hashes[j], &p_rsigs[j]).is_ok() as usize;
+            }
+            black_box(ok);
+        });
+        let s_ring = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * pb_n / nt;
+            let hi = (tid + 1) * pb_n / nt;
+            let mut ok = 0usize;
+            for i in lo..hi {
+                let j = i & (n_p256 - 1);
+                let pk = ring::signature::UnparsedPublicKey::new(
+                    &ring::signature::ECDSA_P256_SHA256_FIXED,
+                    &p_pubs_sec1[j],
+                );
+                ok += pk.verify(&raw_msgs[j], &p_sigs[j]).is_ok() as usize;
+            }
+            black_box(ok);
+        });
+        let s_aws = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * pb_n / nt;
+            let hi = (tid + 1) * pb_n / nt;
+            let mut ok = 0usize;
+            for i in lo..hi {
+                let j = i & (n_p256 - 1);
+                let pk = aws_lc_rs::signature::UnparsedPublicKey::new(
+                    &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED,
+                    &p_pubs_sec1[j],
+                );
+                ok += pk.verify(&raw_msgs[j], &p_sigs[j]).is_ok() as usize;
+            }
+            black_box(ok);
+        });
+        let s_w1 = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * pb_n / nt;
+            let hi = (tid + 1) * pb_n / nt;
+            let mut ok = 0usize;
+            for i in lo..hi {
+                ok += warpseal::secp256r1::verify(&pb_m[i], &pb_s[i], &pb_p[i]) as usize;
+            }
+            black_box(ok);
+        });
+        let s_w16 = run_pool(threads, 6, |tid, nt| {
+            let chunk = ((pb_n / nt) + 15) & !15;
+            let lo = (tid * chunk).min(pb_n);
+            let hi = ((tid + 1) * chunk).min(pb_n);
+            if lo < hi {
+                let mut local = vec![false; hi - lo];
+                warpseal::secp256r1::verify_batch(&pb_m[lo..hi], &pb_s[lo..hi], &pb_p[lo..hi], &mut local);
+                black_box(local);
+            }
+        });
+        let kps = |s: f64| pb_n as f64 / s / 1e3;
+        println!("  [{}T] p256 0.13:           {:6.2} ms  ({:7.1}k/s)", threads, s_p256 * 1e3, kps(s_p256));
+        println!("  [{}T] aws-lc-rs 1:         {:6.2} ms  ({:7.1}k/s)  (1.00x)", threads, s_aws * 1e3, kps(s_aws));
+        println!("  [{}T] ring 0.17:           {:6.2} ms  ({:7.1}k/s)  ({:.2}x vs aws-lc)", threads, s_ring * 1e3, kps(s_ring), s_aws / s_ring);
+        println!("  [{}T] warpseal 1-way:      {:6.2} ms  ({:7.1}k/s)  ({:.2}x vs aws-lc)", threads, s_w1 * 1e3, kps(s_w1), s_aws / s_w1);
+        println!("  [{}T] warpseal 16-way:     {:6.2} ms  ({:7.1}k/s, {:.2}M/s, {:.2}x vs aws-lc@{}T)", threads, s_w16 * 1e3, kps(s_w16), pb_n as f64 / s_w16 / 1e6, s_aws / s_w16, threads);
+    }
 }
 
 fn bench_sha256_size<const N: usize>(label: &str, iters: usize) {
@@ -728,57 +830,82 @@ fn bench_ed25519() {
         us_dalek_b / us_w16
     );
 
-    // 7. Batched throughput (16,384 signatures, 1T & 16T)
+    // 7. Apples-to-apples multi-core Ed25519 throughput (16,384 signatures, warm persistent threadpool)
     let bn = 16_384usize;
     let bp: Vec<[u8; 32]> = (0..bn).map(|i| pubs[i & (n - 1)]).collect();
     let bm: Vec<&[u8]> = (0..bn).map(|i| msgs[i & (n - 1)].as_slice()).collect();
     let bs: Vec<[u8; 64]> = (0..bn).map(|i| sigs[i & (n - 1)]).collect();
-    let mut bout = vec![false; bn];
-    let t0 = Instant::now();
-    warpseal::ed25519::verify_batch(&bp, &bm, &bs, &mut bout);
-    let dt_1t = t0.elapsed();
-    assert!(bout.iter().all(|&x| x));
+    let b_vks: Vec<EdVk> = (0..bn).map(|i| vks[i & (n - 1)]).collect();
+    let b_dsigs: Vec<EdSig> = (0..bn).map(|i| dsigs[i & (n - 1)]).collect();
 
-    let threads = std::thread::available_parallelism()
+    let avail = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
-        .min(16);
-    let chunk = (bn / threads + 15) & !15;
-    let t0 = Instant::now();
-    std::thread::scope(|sc| {
-        for t in 0..threads {
-            let lo = (t * chunk).min(bn);
-            let hi = ((t + 1) * chunk).min(bn);
-            if lo >= hi {
-                continue;
-            }
-            let (ps, ms, ss) = (&bp[lo..hi], &bm[lo..hi], &bs[lo..hi]);
-            sc.spawn(move || {
-                let mut local = vec![false; hi - lo];
-                warpseal::ed25519::verify_batch(ps, ms, ss, &mut local);
-                black_box(local);
-            });
+        .unwrap_or(1);
+    let mut thread_counts = vec![avail.min(16)];
+    if avail >= 32 {
+        thread_counts.push(32);
+    }
+    println!("\n--- Multi-core ed25519 (16,384 sigs, warm threadpool, same T vs same T) ---");
+    for threads in thread_counts {
+        if threads <= 1 {
+            continue;
         }
-    });
-    let dt_mt = t0.elapsed();
-    let _ = (EdSig::from_bytes, EdVk::from_bytes);
-    println!();
-    println!("--- Batched ed25519 throughput (16,384 signatures) ---");
-    println!(
-        "  aws-lc-rs 1 (1 thread, est):      {:8.2} ms  ({:.2} us/sig)",
-        us_awslc * bn as f64 / 1e3,
-        us_awslc
-    );
-    println!(
-        "  warpseal batch (1 thread):        {:8.2} ms  ({:.2} us/sig)",
-        dt_1t.as_secs_f64() * 1e3,
-        dt_1t.as_secs_f64() * 1e6 / bn as f64
-    );
-    println!(
-        "  warpseal batch ({:2} threads):      {:8.2} ms  ({:.2} us/sig, {:.2}M sig/s)",
-        threads,
-        dt_mt.as_secs_f64() * 1e3,
-        dt_mt.as_secs_f64() * 1e6 / bn as f64,
-        bn as f64 / dt_mt.as_secs_f64() / 1e6
-    );
+        let s_ring = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * bn / nt;
+            let hi = (tid + 1) * bn / nt;
+            let mut ok = 0usize;
+            for i in lo..hi {
+                let pk = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &bp[i]);
+                ok += pk.verify(bm[i], &bs[i]).is_ok() as usize;
+            }
+            black_box(ok);
+        });
+        let s_dalek = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * bn / nt;
+            let hi = (tid + 1) * bn / nt;
+            let mut ok = 0usize;
+            for i in lo..hi {
+                ok += b_vks[i].verify_strict(bm[i], &b_dsigs[i]).is_ok() as usize;
+            }
+            black_box(ok);
+        });
+        let s_aws = run_pool(threads, 3, |tid, nt| {
+            let lo = tid * bn / nt;
+            let hi = (tid + 1) * bn / nt;
+            let mut ok = 0usize;
+            for i in lo..hi {
+                let pk = aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, &bp[i]);
+                ok += pk.verify(bm[i], &bs[i]).is_ok() as usize;
+            }
+            black_box(ok);
+        });
+        let s_dalek_b = run_pool(threads, 4, |tid, nt| {
+            let chunk = ((bn / nt) + 15) & !15;
+            let lo = (tid * chunk).min(bn);
+            let hi = ((tid + 1) * chunk).min(bn);
+            let mut ok = 0usize;
+            let mut i = lo;
+            while i + 16 <= hi {
+                ok += ed25519_dalek::verify_batch(&bm[i..i + 16], &b_dsigs[i..i + 16], &b_vks[i..i + 16]).is_ok() as usize;
+                i += 16;
+            }
+            black_box(ok);
+        });
+        let s_w16 = run_pool(threads, 6, |tid, nt| {
+            let chunk = ((bn / nt) + 15) & !15;
+            let lo = (tid * chunk).min(bn);
+            let hi = ((tid + 1) * chunk).min(bn);
+            if lo < hi {
+                let mut local = vec![false; hi - lo];
+                warpseal::ed25519::verify_batch(&bp[lo..hi], &bm[lo..hi], &bs[lo..hi], &mut local);
+                black_box(local);
+            }
+        });
+        let kps = |s: f64| bn as f64 / s / 1e3;
+        println!("  [{}T] ring 0.17:           {:6.2} ms  ({:7.1}k/s)", threads, s_ring * 1e3, kps(s_ring));
+        println!("  [{}T] ed25519-dalek 2:     {:6.2} ms  ({:7.1}k/s)", threads, s_dalek * 1e3, kps(s_dalek));
+        println!("  [{}T] aws-lc-rs 1:         {:6.2} ms  ({:7.1}k/s)  (1.00x)", threads, s_aws * 1e3, kps(s_aws));
+        println!("  [{}T] dalek 2 batch16*:    {:6.2} ms  ({:7.1}k/s)  ({:.2}x vs aws-lc)", threads, s_dalek_b * 1e3, kps(s_dalek_b), s_aws / s_dalek_b);
+        println!("  [{}T] warpseal 16-way:     {:6.2} ms  ({:7.1}k/s, {:.2}M/s, {:.2}x vs aws-lc / {:.2}x vs dalek*@{}T)", threads, s_w16 * 1e3, kps(s_w16), bn as f64 / s_w16 / 1e6, s_aws / s_w16, s_dalek_b / s_w16, threads);
+    }
 }
