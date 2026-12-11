@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Generate paired light/dark SVG benchmark charts for warpseal into docs/charts/.
+
+Standard library only (Python 3.9+). Run:
+    python3 scripts/charts.py
+"""
+
+from html import escape
+import math
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "docs" / "charts"
+
+FONT = (
+    "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, "
+    "'Helvetica Neue', Arial, sans-serif"
+)
+MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+
+THEMES = {
+    "light": {
+        "card": "#ffffff",
+        "edge": "#e5e7eb",
+        "primary": "#111827",
+        "secondary": "#4b5563",
+        "tertiary": "#6b7280",
+        "grid": "#e5e7eb",
+        "track": "#f3f4f6",
+        "warp_mt": "#2563eb",
+        "warp_batch": "#0891b2",
+        "warp_1w": "#0d9488",
+        "ref_c": "#d97706",
+        "ref_alt": "#7c3aed",
+        "other": "#9ca3af",
+    },
+    "dark": {
+        "card": "#161b22",
+        "edge": "#30363d",
+        "primary": "#f0f6fc",
+        "secondary": "#9ca3af",
+        "tertiary": "#8b949e",
+        "grid": "#21262d",
+        "track": "#21262d",
+        "warp_mt": "#60a5fa",
+        "warp_batch": "#22d3ee",
+        "warp_1w": "#2dd4bf",
+        "ref_c": "#fbbf24",
+        "ref_alt": "#a78bfa",
+        "other": "#6b7280",
+    },
+}
+
+
+def approx_text_w(s: str, size: float = 11.0) -> float:
+    scale = size / 11.0
+    total = 0.0
+    for ch in s:
+        if ch in "ilI1.,|:;/()[] ":
+            total += 3.6
+        elif ch.isupper() or ch in "MWmw+%":
+            total += 7.4
+        else:
+            total += 5.9
+    return total * scale
+
+
+def svg_header(width: int, height: int, t: dict, title: str, subtitle: str) -> list[str]:
+    return [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{escape(title)}">',
+        "  <style>",
+        f"    .t {{ font-family: {FONT}; fill: {t['primary']}; font-weight: 700; font-size: 16px; }}",
+        f"    .sub {{ font-family: {FONT}; fill: {t['secondary']}; font-size: 12px; }}",
+        f"    .pt {{ font-family: {FONT}; fill: {t['primary']}; font-weight: 600; font-size: 13px; }}",
+        f"    .lbl {{ font-family: {FONT}; fill: {t['secondary']}; font-size: 11.5px; }}",
+        f"    .lblb {{ font-family: {FONT}; fill: {t['primary']}; font-weight: 600; font-size: 11.5px; }}",
+        f"    .val {{ font-family: {MONO}; fill: {t['primary']}; font-size: 11px; font-weight: 600; }}",
+        f"    .valm {{ font-family: {MONO}; fill: {t['secondary']}; font-size: 11px; }}",
+        f"    .ax {{ font-family: {MONO}; fill: {t['tertiary']}; font-size: 10.5px; }}",
+        f"    .leg {{ font-family: {FONT}; fill: {t['secondary']}; font-size: 11px; }}",
+        "  </style>",
+        f'  <rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="14" '
+        f'fill="{t["card"]}" stroke="{t["edge"]}"/>',
+        f'  <text x="24" y="34" class="t">{escape(title)}</text>',
+        f'  <text x="24" y="53" class="sub">{escape(subtitle)}</text>',
+    ]
+
+
+def draw_legend(parts: list[str], x: int, y: int, items: list[tuple[str, str]], t: dict) -> None:
+    cx = float(x)
+    for label, color_key in items:
+        parts.append(
+            f'  <rect x="{cx:.1f}" y="{y - 9}" width="10" height="10" rx="2.5" fill="{t[color_key]}"/>'
+        )
+        parts.append(f'  <text x="{cx + 14:.1f}" y="{y}" class="leg">{escape(label)}</text>')
+        cx += 14.0 + approx_text_w(label, 11.0) + 18.0
+
+
+def render_dual_panel(
+    title: str,
+    subtitle: str,
+    legend: list[tuple[str, str]],
+    left: dict,
+    right: dict,
+    theme_name: str,
+) -> str:
+    t = THEMES[theme_name]
+    width = 920
+    n_rows = max(len(left["rows"]), len(right["rows"]))
+    row_h = 28
+    top_y = 108
+    height = top_y + n_rows * row_h + 44
+
+    parts = svg_header(width, height, t, title, subtitle)
+    draw_legend(parts, 24, 75, legend, t)
+
+    panel_w = 424
+    lbl_w = 174
+    val_pad = 78
+    plot_w = panel_w - lbl_w - val_pad
+
+    for px, panel in [(24, left), (472, right)]:
+        parts.append(f'  <text x="{px}" y="{top_y - 12}" class="pt">{escape(panel["title"])}</text>')
+        ticks = panel["ticks"]
+        use_log = panel.get("log", False)
+        x0 = px + lbl_w
+        y_end = top_y + len(panel["rows"]) * row_h
+
+        def map_x(val: float) -> float:
+            if use_log:
+                lo, hi = math.log10(ticks[0]), math.log10(ticks[-1])
+                frac = (math.log10(val) - lo) / (hi - lo)
+            else:
+                lo, hi = ticks[0], ticks[-1]
+                frac = (val - lo) / (hi - lo)
+            return x0 + max(0.0, min(1.0, frac)) * plot_w
+
+        for tick, tlabel in panel["tick_labels"]:
+            gx = map_x(tick)
+            parts.append(
+                f'  <line x1="{gx:.1f}" y1="{top_y - 2}" x2="{gx:.1f}" y2="{y_end}" '
+                f'stroke="{t["grid"]}" stroke-width="1"/>'
+            )
+            parts.append(
+                f'  <text x="{gx:.1f}" y="{y_end + 15}" text-anchor="middle" class="ax">{escape(tlabel)}</text>'
+            )
+
+        for i, (label, val, val_str, color_key, bold) in enumerate(panel["rows"]):
+            ry = top_y + i * row_h
+            bar_y = ry + 5
+            bar_h = 16
+            bw = max(4.0, map_x(val) - x0)
+            lcls = "lblb" if bold else "lbl"
+            vcls = "val" if bold else "valm"
+            parts.append(
+                f'  <text x="{x0 - 8}" y="{ry + 17}" text-anchor="end" class="{lcls}">{escape(label)}</text>'
+            )
+            parts.append(
+                f'  <rect x="{x0}" y="{bar_y}" width="{plot_w}" height="{bar_h}" rx="4" fill="{t["track"]}"/>'
+            )
+            parts.append(
+                f'  <rect x="{x0}" y="{bar_y}" width="{bw:.1f}" height="{bar_h}" rx="4" fill="{t[color_key]}"/>'
+            )
+            parts.append(
+                f'  <text x="{x0 + plot_w + 8}" y="{ry + 17}" class="{vcls}">{escape(val_str)}</text>'
+            )
+
+    parts.append("</svg>\n")
+    return "\n".join(parts)
+
+
+def build_all() -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+
+    # 1. secp256k1 ecrecover (Zen 5 Ryzen AI MAX+ 395, portable x86-64-v3 binary)
+    ec_left = {
+        "title": "Single-core latency (us/sig, lower is better, log)",
+        "log": True,
+        "ticks": [1.0, 3.0, 10.0, 30.0, 120.0],
+        "tick_labels": [(1.0, "1"), (3.0, "3"), (10.0, "10"), (30.0, "30"), (120.0, "120")],
+        "rows": [
+            ("k256 0.13 (CT Rust)", 110.45, "110.5 us", "other", False),
+            ("libsecp256k1 0.7 (Rust)", 98.18, "98.2 us", "ref_alt", False),
+            ("secp256k1 0.33 (Core C)", 23.01, "23.01 us", "ref_c", False),
+            ("warpseal 1-way", 19.03, "19.03 us", "warp_1w", True),
+            ("warpseal 8-way IFMA", 4.24, "4.24 us", "warp_batch", True),
+            ("warpseal 16-way IFMA", 3.06, "3.06 us", "warp_batch", True),
+        ],
+    }
+    ec_right = {
+        "title": "Throughput (sigs/sec, higher is better, log)",
+        "log": True,
+        "ticks": [8.0, 30.0, 100.0, 400.0, 2500.0],
+        "tick_labels": [(8.0, "8k"), (30.0, "30k"), (100.0, "100k"), (400.0, "400k"), (2500.0, "2.5M")],
+        "rows": [
+            ("k256 0.13 (1T)", 9.05, "9.1k/s", "other", False),
+            ("libsecp256k1 0.7 (1T)", 10.19, "10.2k/s", "ref_alt", False),
+            ("secp256k1 0.33 C (1T)", 43.46, "43.5k/s", "ref_c", False),
+            ("warpseal 1-way (1T)", 52.55, "52.5k/s", "warp_1w", True),
+            ("warpseal 16-way (1T)", 330.3, "330k/s", "warp_batch", True),
+            ("warpseal 16-way (16T)", 2260.0, "2.26M/s", "warp_mt", True),
+        ],
+    }
+    ec_legend = [
+        ("warpseal 16T", "warp_mt"),
+        ("warpseal IFMA batch", "warp_batch"),
+        ("warpseal 1-way", "warp_1w"),
+        ("secp256k1 C", "ref_c"),
+        ("libsecp256k1 Rust", "ref_alt"),
+        ("k256", "other"),
+    ]
+
+    # 2. Keccak-256 32B (Zen 5, portable x86-64-v3 binary; keccak-asm native noted)
+    kc_left = {
+        "title": "32B Keccak-256 latency (ns/hash, lower is better)",
+        "log": False,
+        "ticks": [0.0, 70.0, 140.0, 210.0, 280.0],
+        "tick_labels": [(0.0, "0"), (70.0, "70"), (140.0, "140"), (210.0, "210"), (280.0, "280")],
+        "rows": [
+            ("keccak-asm 0.1.9 (v3)", 259.9, "259.9 ns", "ref_c", False),
+            ("tiny-keccak 2.0", 210.5, "210.5 ns", "other", False),
+            ("keccak-asm 0.1.9 (nat)", 203.4, "203.4 ns", "ref_c", False),
+            ("sha3 0.10 (RustCrypto)", 197.5, "197.5 ns", "ref_alt", False),
+            ("warpseal 1-way VL", 147.6, "147.6 ns", "warp_1w", True),
+            ("warpseal 8-way ZMM", 18.7, "18.7 ns", "warp_batch", True),
+        ],
+    }
+    kc_right = {
+        "title": "Single-core throughput (M hashes/sec, higher is better)",
+        "log": False,
+        "ticks": [0.0, 15.0, 30.0, 45.0, 60.0],
+        "tick_labels": [(0.0, "0"), (15.0, "15M"), (30.0, "30M"), (45.0, "45M"), (60.0, "60M")],
+        "rows": [
+            ("keccak-asm 0.1.9 (v3)", 3.85, "3.85M/s", "ref_c", False),
+            ("tiny-keccak 2.0", 4.75, "4.75M/s", "other", False),
+            ("keccak-asm 0.1.9 (nat)", 4.92, "4.92M/s", "ref_c", False),
+            ("sha3 0.10 (RustCrypto)", 5.06, "5.06M/s", "ref_alt", False),
+            ("warpseal 1-way VL", 6.78, "6.78M/s", "warp_1w", True),
+            ("warpseal 8-way ZMM", 53.55, "53.6M/s", "warp_batch", True),
+        ],
+    }
+    kc_legend = [
+        ("warpseal 8-way ZMM", "warp_batch"),
+        ("warpseal 1-way VL", "warp_1w"),
+        ("keccak-asm 0.1.9", "ref_c"),
+        ("sha3 0.10", "ref_alt"),
+        ("tiny-keccak 2.0", "other"),
+    ]
+
+    for theme in ("light", "dark"):
+        (OUT / f"zen5-ecrecover-{theme}.svg").write_text(
+            render_dual_panel(
+                "secp256k1 ecrecover — AMD Ryzen AI MAX+ 395 (Zen 5)",
+                "Portable -C target-cpu=x86-64-v3 binary with runtime dispatch (native 1-way: 17.69 us, 16-way: 2.98 us)",
+                ec_legend,
+                ec_left,
+                ec_right,
+                theme,
+            )
+        )
+        (OUT / f"zen5-keccak-{theme}.svg").write_text(
+            render_dual_panel(
+                "Keccak-256 (32B) — AMD Ryzen AI MAX+ 395 (Zen 5)",
+                "Portable -C target-cpu=x86-64-v3 binary with runtime AVX-512 dispatch (1 pinned core)",
+                kc_legend,
+                kc_left,
+                kc_right,
+                theme,
+            )
+        )
+    print(f"Wrote 4 SVG charts to {OUT}")
+
+
+if __name__ == "__main__":
+    build_all()
