@@ -11,6 +11,7 @@
 - **Zero runtime dependencies**: pure Rust + inline assembly, no C toolchain.
 - **`secp256k1` `ecrecover`**: **3.06 µs/sig** 16-way IFMA (**7.5×** vs `secp256k1` C, **36×** vs `k256`), **2.26M sig/s** on 16 threads, **17.69 µs** 1-way native (`19.03 µs` `x86-64-v3`).
 - **`secp256r1` (`P256VERIFY`)**: **5.84 µs/sig** 16-way IFMA (**5.4×** vs `aws-lc-rs`, **5.2×** vs `ring`, **22×** vs `p256`), **1.68M sig/s** on 16 threads, **30.54 µs** 1-way (matching `aws-lc-rs`/`ring` asm).
+- **`ed25519`**: **4.97 µs/sig** 16-way IFMA with exact per-sig `[bool; 16]` (**4.0×** vs `aws-lc-rs`, **4.9×** vs `ed25519-dalek`, **2.1×** vs `ed25519-dalek` randomized batch, **5.6×** vs `ring`), **2.00M sig/s** on 16 threads.
 - **Keccak-256 (32B)**: **18.7 ns/hash** 8-way ZMM (`53.6M/s`, **10.7×–13.9×** vs `keccak-asm 0.1.9`) and **147.6 ns/hash** 1-way (**1.35×–1.76×** vs `keccak-asm`).
 - **SHA-256 (32B)**: **12.3 ns/hash** 16-way ZMM (`81.0M/s`, **2.8×** vs `sha2`, **3.1×** vs `aws-lc-rs`, **5.0×** vs `ring`) and **17.2 ns/hash** 1-way SHA-NI (**2.0×** vs `sha2`).
 - **Portable runtime dispatch**: standard `-C target-cpu=x86-64-v3` binaries dispatch BMI2+ADX, SHA-NI, AVX-512VL, and AVX-512 IFMA automatically, with portable fallbacks on ARM64 and older x86-64 CPUs.
@@ -21,7 +22,7 @@
 
 ## Benchmarks
 
-Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** against `secp256k1 0.33.1`, `libsecp256k1 0.7.2`, `k256 0.13.4`, `aws-lc-rs 1.19.0`, `ring 0.17.14`, `p256 0.13.2`, `keccak-asm 0.1.9`, `sha3 0.10.9`, and `tiny-keccak 2.0.2`. Single-core runs pinned with `taskset -c 2`.
+Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** against `secp256k1 0.33.1`, `libsecp256k1 0.7.2`, `k256 0.13.4`, `aws-lc-rs 1.19.0`, `ring 0.17.14`, `p256 0.13.2`, `ed25519-dalek 2.2.0`, `keccak-asm 0.1.9`, `sha3 0.10.9`, `sha2 0.10.9`, and `tiny-keccak 2.0.2`. Single-core runs pinned with `taskset -c 2`.
 
 ### `secp256k1` `ecrecover` (Recovery + Keccak-256 → 20B Address)
 
@@ -55,6 +56,22 @@ Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** against `secp256k1 0.33.1
 | `warpseal` 1-way (Gueron-Krasnov BMI2+ADX) | **30.54 µs/sig** | **30.52 µs/sig** | **1.03×** |
 | `warpseal` 16-way (`2×8` AVX-512 IFMA) | **5.84 µs/sig** | **5.81 µs/sig** | **5.36×–5.41×** |
 | `warpseal` batch (16,384 sigs, 1T / 16T) | **95.7 ms / 9.76 ms** (`1.68M/s`) | **95.2 ms / 13.8 ms** | **5.4× / 52×** |
+
+### `ed25519` (Exact Per-Signature Verification)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/brianbland/warpseal/main/docs/charts/zen5-ed25519-dark.svg">
+  <img alt="Zen 5 Ed25519 verify latency and throughput comparison" src="https://raw.githubusercontent.com/brianbland/warpseal/main/docs/charts/zen5-ed25519-light.svg">
+</picture>
+
+| Implementation | Portable `x86-64-v3` | Throughput | vs `aws-lc-rs` |
+|---|---:|---:|---:|
+| `ring 0.17` (BoringSSL) | 27.72 µs/sig | 36.1k/s | 0.72× |
+| `ed25519-dalek 2` (1-way) | 24.56 µs/sig | 40.7k/s | 0.81× |
+| `aws-lc-rs 1` (AWS-LC C/asm) | 19.93 µs/sig | 50.2k/s | 1.00× |
+| `ed25519-dalek 2` (`verify_batch` 16, *all-or-nothing*) | 10.67 µs/sig | 93.7k/s | 1.87× |
+| `warpseal` 16-way IFMA (exact `[bool; 16]`, 1T) | **4.97 µs/sig** | **201k/s** | **4.01×** |
+| `warpseal` batch (16,384 sigs, 16T) | **8.18 ms** (`0.50 µs/sig`) | **2.00M/s** | **39.3×** |
 
 ### Keccak-256 (32B & 64B)
 
@@ -117,6 +134,11 @@ let precompile_ok: bool = p256verify_precompile(&evm_0x0100_input);
 let digest: [u8; 32] = keccak256(b"hello warpseal");
 let digests: [[u8; 32]; 8] = keccak256_fixed_x8(&eight_32byte_keys);
 
+// Ed25519 (single and exact per-sig batched verification)
+let ed_ok: bool = warpseal::ed25519::verify(&pubkey32, b"msg", &sig64);
+let mut ed_oks = vec![false; pubkeys.len()];
+warpseal::ed25519::verify_batch(&pubkeys, &msg_slices, &sigs, &mut ed_oks);
+
 // SHA-256 (1-way hardware SHA-NI and 16-way AVX-512 ZMM)
 let sha: [u8; 32] = warpseal::sha256::sha256(b"hello warpseal");
 let shas: [[u8; 32]; 16] = warpseal::sha256::sha256_fixed_x16(&sixteen_32byte_keys);
@@ -130,6 +152,13 @@ let shas: [[u8; 32]; 16] = warpseal::sha256::sha256_fixed_x16(&sixteen_32byte_ke
 src/
 ├── lib.rs                 # Public exports & security model
 ├── safegcd.rs             # Shared divsteps-62 SafeGCD modular inverse (any odd 256-bit modulus)
+├── ed25519/
+│   ├── mod.rs             # Public API, differential tests vs ed25519-dalek / aws-lc-rs / ring
+│   ├── sha512.rs          # Zero-dep SHA-512 (1-way + 8-way AVX-512 ZMM)
+│   ├── field.rs           # 5x51 F_{2^255-19} arithmetic
+│   ├── scalar.rs          # Canonical s < L & 512-bit SHA-512 reduction mod L
+│   ├── ecmul.rs           # 1-way complete Edwards [s]B - [k]A == R (zero final inv)
+│   └── ifma_16x.rs        # 16-way (2x8) AVX-512 IFMA 5x51 (50 vpmadd52 mul, 30 sqr, exact [bool; 16])
 ├── keccak/
 │   ├── mod.rs             # Runtime dispatch (keccak256, keccak256_x8, keccak256_fixed_x8, keccak256_batch)
 │   ├── scalar.rs          # Portable scalar Keccak-f[1600]
@@ -161,7 +190,6 @@ src/
 
 ## Roadmap
 
-- `ed25519` 16-way AVX-512 IFMA batch verification
 - `bn254` & `bls12-381` precompile / pairing acceleration
 - `blake2b` (`BLAKE2F` precompile `0x09`)
 - ARM64 (`sha3` / NEON) backends

@@ -379,6 +379,246 @@ fn main() {
     writeln!(f, "]);").unwrap();
 
     gen_p256_tables(&out_dir);
+    gen_ed25519_tables(&out_dir);
+}
+
+fn gen_ed25519_tables(out_dir: &str) {
+    // Curve25519 prime p = 2^255 - 19 in 5x51-bit limbs
+    const M51: u64 = (1u64 << 51) - 1;
+    const D51: [u64; 5] = [
+        0x34dca135978a3,
+        0x1a8283b156ebd,
+        0x5e7a26001c029,
+        0x739c663a03cbb,
+        0x52036cee2b6ff,
+    ];
+    const D2_51: [u64; 5] = [
+        0x69b9426b2f159,
+        0x35050762add7a,
+        0x3cf44c0038052,
+        0x6738cc7407977,
+        0x2406d9dc56dff,
+    ];
+    const BX51: [u64; 5] = [
+        0x62d608f25d51a,
+        0x412a4b4f6592a,
+        0x75b7171a4b31d,
+        0x1ff60527118fe,
+        0x216936d3cd6e5,
+    ];
+    const BY51: [u64; 5] = [
+        0x6666666666658,
+        0x4cccccccccccc,
+        0x1999999999999,
+        0x3333333333333,
+        0x6666666666666,
+    ];
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct F25519([u64; 5]);
+
+    impl F25519 {
+        const ZERO: Self = Self([0; 5]);
+        const ONE: Self = Self([1, 0, 0, 0, 0]);
+
+        fn reduce(mut l: [u64; 5]) -> Self {
+            let mut c = 0u64;
+            for i in 0..5 {
+                let v = l[i] + c;
+                l[i] = v & M51;
+                c = v >> 51;
+            }
+            l[0] += c * 19;
+            let c0 = l[0] >> 51;
+            l[0] &= M51;
+            l[1] += c0;
+            Self(l)
+        }
+
+        fn canonical(self) -> [u64; 5] {
+            let mut l = Self::reduce(self.0).0;
+            // Subtract p if >= 2^255 - 19
+            let mut q = (l[0] + 19) >> 51;
+            q = (l[1] + q) >> 51;
+            q = (l[2] + q) >> 51;
+            q = (l[3] + q) >> 51;
+            q = (l[4] + q) >> 51;
+            if q != 0 {
+                l[0] += 19;
+                for i in 0..5 {
+                    let c = l[i] >> 51;
+                    l[i] &= M51;
+                    if i + 1 < 5 {
+                        l[i + 1] += c;
+                    }
+                }
+            }
+            l
+        }
+
+        fn add(self, rhs: Self) -> Self {
+            Self::reduce([
+                self.0[0] + rhs.0[0],
+                self.0[1] + rhs.0[1],
+                self.0[2] + rhs.0[2],
+                self.0[3] + rhs.0[3],
+                self.0[4] + rhs.0[4],
+            ])
+        }
+
+        fn sub(self, rhs: Self) -> Self {
+            // Add 2*P before subtracting
+            Self::reduce([
+                self.0[0] + ((1u64 << 52) - 38) - rhs.0[0],
+                self.0[1] + ((1u64 << 52) - 2) - rhs.0[1],
+                self.0[2] + ((1u64 << 52) - 2) - rhs.0[2],
+                self.0[3] + ((1u64 << 52) - 2) - rhs.0[3],
+                self.0[4] + ((1u64 << 52) - 2) - rhs.0[4],
+            ])
+        }
+
+        fn mul(self, rhs: Self) -> Self {
+            let a = self.0;
+            let b = rhs.0;
+            let mut t = [0u128; 5];
+            for i in 0..5 {
+                for j in 0..5 {
+                    let prod = (a[i] as u128) * (b[j] as u128);
+                    if i + j < 5 {
+                        t[i + j] += prod;
+                    } else {
+                        t[i + j - 5] += prod * 19;
+                    }
+                }
+            }
+            let mut l = [0u64; 5];
+            let mut c = 0u128;
+            for i in 0..5 {
+                let v = t[i] + c;
+                l[i] = (v as u64) & M51;
+                c = v >> 51;
+            }
+            let v0 = (l[0] as u128) + c * 19;
+            l[0] = (v0 as u64) & M51;
+            l[1] += (v0 >> 51) as u64;
+            Self::reduce(l)
+        }
+
+        fn sqr(self) -> Self {
+            self.mul(self)
+        }
+
+        fn invert(self) -> Self {
+            // a^(2^255 - 21)
+            let mut acc = Self::ONE;
+            let mut base = self;
+            // exp = 2^255 - 21: bits 0..255, all 1 except bits 1, 2, 4 (21 = 16+4+1 -> p-2 = 2^255 - 21 = ...11101011)
+            for bit in 0..255 {
+                let is_one = if bit < 5 {
+                    ((0b01011u32 >> bit) & 1) == 1
+                } else {
+                    true
+                };
+                if is_one {
+                    acc = acc.mul(base);
+                }
+                base = base.sqr();
+            }
+            acc
+        }
+    }
+
+    // Extended Edwards addition (complete for a = -1)
+    let d_fe = F25519(D51);
+    let d2_fe = F25519(D2_51);
+    let bx = F25519(BX51);
+    let by = F25519(BY51);
+    // Verify B is on curve: -x^2 + y^2 == 1 + d*x^2*y^2
+    let bx2 = bx.sqr();
+    let by2 = by.sqr();
+    assert_eq!(
+        by2.sub(bx2).canonical(),
+        F25519::ONE.add(d_fe.mul(bx2).mul(by2)).canonical()
+    );
+
+    let b_ypx = by.add(bx);
+    let b_ymx = by.sub(bx);
+    let b_t2d = d2_fe.mul(bx).mul(by);
+
+    let add_b = |x1: F25519, y1: F25519, z1: F25519, t1: F25519| -> (F25519, F25519, F25519, F25519) {
+        let a = y1.sub(x1).mul(b_ymx);
+        let b = y1.add(x1).mul(b_ypx);
+        let c = t1.mul(b_t2d);
+        let d = z1.add(z1);
+        let e = b.sub(a);
+        let f = d.sub(c);
+        let g = d.add(c);
+        let h = b.add(a);
+        (e.mul(f), g.mul(h), f.mul(g), e.mul(h))
+    };
+
+    const ED_B_SIZE: usize = 1024; // w_B = 11 signed Booth -> [1B..1024B]
+    let mut xs = vec![F25519::ZERO; ED_B_SIZE];
+    let mut ys = vec![F25519::ONE; ED_B_SIZE];
+    let mut zs = vec![F25519::ONE; ED_B_SIZE];
+    let mut ts = vec![F25519::ZERO; ED_B_SIZE];
+    xs[0] = bx;
+    ys[0] = by;
+    zs[0] = F25519::ONE;
+    ts[0] = bx.mul(by);
+    for i in 1..ED_B_SIZE {
+        let (x, y, z, t) = add_b(xs[i - 1], ys[i - 1], zs[i - 1], ts[i - 1]);
+        xs[i] = x;
+        ys[i] = y;
+        zs[i] = z;
+        ts[i] = t;
+    }
+
+    // Batch invert zs[0..ED_B_SIZE]
+    let mut pref = vec![F25519::ONE; ED_B_SIZE];
+    pref[0] = zs[0];
+    for i in 1..ED_B_SIZE {
+        pref[i] = pref[i - 1].mul(zs[i]);
+    }
+    let mut inv_all = pref[ED_B_SIZE - 1].invert();
+    let mut ax = vec![F25519::ZERO; ED_B_SIZE];
+    let mut ay = vec![F25519::ONE; ED_B_SIZE];
+    for i in (0..ED_B_SIZE).rev() {
+        let zi = if i == 0 { inv_all } else { inv_all.mul(pref[i - 1]) };
+        inv_all = inv_all.mul(zs[i]);
+        ax[i] = xs[i].mul(zi);
+        ay[i] = ys[i].mul(zi);
+    }
+    assert_eq!(ax[0].canonical(), BX51);
+    assert_eq!(ay[0].canonical(), BY51);
+    let lx2 = ax[ED_B_SIZE - 1].sqr();
+    let ly2 = ay[ED_B_SIZE - 1].sqr();
+    assert_eq!(
+        ly2.sub(lx2).canonical(),
+        F25519::ONE.add(d_fe.mul(lx2).mul(ly2)).canonical()
+    );
+
+    // Emit affine Niels table: each entry is [y+x (5), y-x (5), 2*d*x*y (5)] = 15 u64s (120 bytes)
+    let dest = Path::new(out_dir).join("ed25519_table.rs");
+    let mut f = BufWriter::new(File::create(dest).unwrap());
+    writeln!(f, "pub const ED25519_B_SIZE: usize = {ED_B_SIZE};").unwrap();
+    writeln!(f, "#[repr(C, align(64))]").unwrap();
+    writeln!(f, "pub struct Ed25519BTable51(pub [[u64; 15]; ED25519_B_SIZE]);").unwrap();
+    writeln!(f, "pub static ED25519_B_11BIT_51: Ed25519BTable51 = Ed25519BTable51([").unwrap();
+    for i in 0..ED_B_SIZE {
+        let ypx = ay[i].add(ax[i]).canonical();
+        let ymx = ay[i].sub(ax[i]).canonical();
+        let t2d = d2_fe.mul(ax[i]).mul(ay[i]).canonical();
+        writeln!(
+            f,
+            "    [{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x},{:#015x}],",
+            ypx[0], ypx[1], ypx[2], ypx[3], ypx[4],
+            ymx[0], ymx[1], ymx[2], ymx[3], ymx[4],
+            t2d[0], t2d[1], t2d[2], t2d[3], t2d[4],
+        )
+        .unwrap();
+    }
+    writeln!(f, "]);").unwrap();
 }
 
 fn gen_p256_tables(out_dir: &str) {

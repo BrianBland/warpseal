@@ -319,6 +319,42 @@ def build_all() -> None:
         ("ring 0.17", "other"),
     ]
 
+    # 5. Ed25519 (Zen 5, portable x86-64-v3 binary)
+    ed_left = {
+        "title": "Single-core latency (us/sig, lower is better, log)",
+        "log": True,
+        "ticks": [3.0, 6.0, 12.0, 24.0, 35.0],
+        "tick_labels": [(3.0, "3"), (6.0, "6"), (12.0, "12"), (24.0, "24"), (35.0, "35")],
+        "rows": [
+            ("ring 0.17 (BoringSSL)", 27.72, "27.72 us", "other", False),
+            ("ed25519-dalek 2 (1-way)", 24.56, "24.56 us", "ref_alt", False),
+            ("aws-lc-rs 1 (AWS-LC C)", 19.93, "19.93 us", "ref_c", False),
+            ("dalek 2 batch16*", 10.67, "10.67 us", "ref_alt", False),
+            ("warpseal 16-way IFMA", 4.97, "4.97 us", "warp_batch", True),
+        ],
+    }
+    ed_right = {
+        "title": "Throughput (sigs/sec, higher is better, log)",
+        "log": True,
+        "ticks": [30.0, 80.0, 200.0, 600.0, 2200.0],
+        "tick_labels": [(30.0, "30k"), (80.0, "80k"), (200.0, "200k"), (600.0, "600k"), (2200.0, "2.2M")],
+        "rows": [
+            ("ring 0.17 (1T)", 36.1, "36.1k/s", "other", False),
+            ("ed25519-dalek 2 (1T)", 40.7, "40.7k/s", "ref_alt", False),
+            ("aws-lc-rs 1 (1T)", 50.2, "50.2k/s", "ref_c", False),
+            ("dalek 2 batch16* (1T)", 93.7, "93.7k/s", "ref_alt", False),
+            ("warpseal 16-way (1T)", 201.3, "201k/s", "warp_batch", True),
+            ("warpseal 16-way (16T)", 2003.0, "2.00M/s", "warp_mt", True),
+        ],
+    }
+    ed_legend = [
+        ("warpseal 16T", "warp_mt"),
+        ("warpseal 16-way IFMA (exact [bool; 16])", "warp_batch"),
+        ("aws-lc-rs 1", "ref_c"),
+        ("ed25519-dalek 2 (*all-or-nothing)", "ref_alt"),
+        ("ring 0.17", "other"),
+    ]
+
     for theme in ("light", "dark"):
         (OUT / f"zen5-ecrecover-{theme}.svg").write_text(
             render_dual_panel(
@@ -337,6 +373,16 @@ def build_all() -> None:
                 p256_legend,
                 p256_left,
                 p256_right,
+                theme,
+            )
+        )
+        (OUT / f"zen5-ed25519-{theme}.svg").write_text(
+            render_dual_panel(
+                "Ed25519 verify — AMD Ryzen AI MAX+ 395 (Zen 5)",
+                "Portable -C target-cpu=x86-64-v3 binary; warpseal returns exact per-sig [bool; 16] (2.00M sig/s on 16T)",
+                ed_legend,
+                ed_left,
+                ed_right,
                 theme,
             )
         )
@@ -360,7 +406,7 @@ def build_all() -> None:
                 theme,
             )
         )
-    print(f"Wrote 8 SVG charts to {OUT}")
+    print(f"Wrote 10 SVG charts to {OUT}")
 
 
 if __name__ == "__main__":

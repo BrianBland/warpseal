@@ -594,4 +594,191 @@ fn main() {
     bench_sha256_size::<64>("64B", 400_000);
     bench_ecrecover();
     bench_p256verify();
+    bench_ed25519();
+}
+
+fn bench_ed25519() {
+    use ed25519_dalek::{Signature as EdSig, Signer, SigningKey as EdSk, VerifyingKey as EdVk};
+
+    let mut rng = StdRng::seed_from_u64(0xED25_5191);
+    let n = 1024usize;
+    let mut pubs = Vec::with_capacity(n);
+    let mut vks = Vec::with_capacity(n);
+    let mut msgs = Vec::with_capacity(n);
+    let mut sigs = Vec::with_capacity(n);
+    let mut dsigs = Vec::with_capacity(n);
+
+    for _ in 0..n {
+        let mut seed = [0u8; 32];
+        rng.fill(&mut seed);
+        let sk = EdSk::from_bytes(&seed);
+        let vk = sk.verifying_key();
+        let mut msg = [0u8; 32];
+        rng.fill(&mut msg);
+        let sig = sk.sign(&msg);
+        let pk_b = vk.to_bytes();
+        let sig_b = sig.to_bytes();
+        assert!(warpseal::ed25519::verify(&pk_b, &msg, &sig_b));
+        pubs.push(pk_b);
+        vks.push(vk);
+        msgs.push(msg);
+        sigs.push(sig_b);
+        dsigs.push(sig);
+    }
+    let msg_slices: Vec<&[u8]> = msgs.iter().map(|m| m.as_slice()).collect();
+
+    println!();
+
+    // 1. ed25519-dalek 2 (1-way)
+    let it = 5_000usize;
+    let t0 = Instant::now();
+    let mut ok = 0usize;
+    for i in 0..it {
+        let idx = i & (n - 1);
+        ok += vks[idx].verify_strict(&msgs[idx], &dsigs[idx]).is_ok() as usize;
+    }
+    let us_dalek = t0.elapsed().as_secs_f64() * 1e6 / it as f64;
+    black_box(ok);
+    println!("ed25519  ed25519-dalek 2 (1-way):     {:7.2} us/sig", us_dalek);
+
+    // 2. ed25519-dalek 2 verify_batch (16-sig all-or-nothing randomized)
+    let batches = 512usize;
+    let t0 = Instant::now();
+    let mut ok = 0usize;
+    for b in 0..batches {
+        let base = (b * 16) & (n - 1);
+        ok += ed25519_dalek::verify_batch(
+            &msg_slices[base..base + 16],
+            &dsigs[base..base + 16],
+            &vks[base..base + 16],
+        )
+        .is_ok() as usize;
+    }
+    let us_dalek_b = t0.elapsed().as_secs_f64() * 1e6 / (batches * 16) as f64;
+    black_box(ok);
+    println!(
+        "ed25519  ed25519-dalek 2 (batch16*):  {:7.2} us/sig  (*all-or-nothing)",
+        us_dalek_b
+    );
+
+    // 3. ring 0.17 (BoringSSL)
+    let t0 = Instant::now();
+    let mut ok = 0usize;
+    for i in 0..it {
+        let idx = i & (n - 1);
+        let pk = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pubs[idx]);
+        ok += pk.verify(&msgs[idx], &sigs[idx]).is_ok() as usize;
+    }
+    let us_ring = t0.elapsed().as_secs_f64() * 1e6 / it as f64;
+    black_box(ok);
+    println!("ed25519  ring 0.17 (BoringSSL):       {:7.2} us/sig", us_ring);
+
+    // 4. aws-lc-rs 1 (AWS-LC C/asm)
+    let t0 = Instant::now();
+    let mut ok = 0usize;
+    for i in 0..it {
+        let idx = i & (n - 1);
+        let pk = aws_lc_rs::signature::UnparsedPublicKey::new(
+            &aws_lc_rs::signature::ED25519,
+            &pubs[idx],
+        );
+        ok += pk.verify(&msgs[idx], &sigs[idx]).is_ok() as usize;
+    }
+    let us_awslc = t0.elapsed().as_secs_f64() * 1e6 / it as f64;
+    black_box(ok);
+    println!(
+        "ed25519  aws-lc-rs 1 (AWS-LC C):      {:7.2} us/sig  (1.00x)",
+        us_awslc
+    );
+
+    // 5. warpseal 1-way
+    let t0 = Instant::now();
+    let mut ok = 0usize;
+    for i in 0..it {
+        let idx = i & (n - 1);
+        ok += warpseal::ed25519::verify(&pubs[idx], &msgs[idx], &sigs[idx]) as usize;
+    }
+    let us_w1 = t0.elapsed().as_secs_f64() * 1e6 / it as f64;
+    black_box(ok);
+    println!(
+        "ed25519  warpseal (1-way):            {:7.2} us/sig  ({:.2}x vs aws-lc, {:.2}x vs dalek)",
+        us_w1,
+        us_awslc / us_w1,
+        us_dalek / us_w1
+    );
+
+    // 6. warpseal 16-way IFMA (exact independent [bool; 16]!)
+    let t0 = Instant::now();
+    let mut ok = 0usize;
+    for b in 0..batches {
+        let base = (b * 16) & (n - 1);
+        let p: &[[u8; 32]; 16] = pubs[base..base + 16].try_into().unwrap();
+        let m: &[&[u8]; 16] = msg_slices[base..base + 16].try_into().unwrap();
+        let s: &[[u8; 64]; 16] = sigs[base..base + 16].try_into().unwrap();
+        let out = warpseal::ed25519::verify_batch_16(black_box(p), black_box(m), black_box(s));
+        ok += out.iter().filter(|&&x| x).count();
+    }
+    let us_w16 = t0.elapsed().as_secs_f64() * 1e6 / (batches * 16) as f64;
+    assert_eq!(ok, batches * 16);
+    println!(
+        "ed25519  warpseal (16-way IFMA):      {:7.2} us/sig  ({:.2}x vs aws-lc, {:.2}x vs dalek, {:.2}x vs dalek-batch)",
+        us_w16,
+        us_awslc / us_w16,
+        us_dalek / us_w16,
+        us_dalek_b / us_w16
+    );
+
+    // 7. Batched throughput (16,384 signatures, 1T & 16T)
+    let bn = 16_384usize;
+    let bp: Vec<[u8; 32]> = (0..bn).map(|i| pubs[i & (n - 1)]).collect();
+    let bm: Vec<&[u8]> = (0..bn).map(|i| msgs[i & (n - 1)].as_slice()).collect();
+    let bs: Vec<[u8; 64]> = (0..bn).map(|i| sigs[i & (n - 1)]).collect();
+    let mut bout = vec![false; bn];
+    let t0 = Instant::now();
+    warpseal::ed25519::verify_batch(&bp, &bm, &bs, &mut bout);
+    let dt_1t = t0.elapsed();
+    assert!(bout.iter().all(|&x| x));
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(16);
+    let chunk = (bn / threads + 15) & !15;
+    let t0 = Instant::now();
+    std::thread::scope(|sc| {
+        for t in 0..threads {
+            let lo = (t * chunk).min(bn);
+            let hi = ((t + 1) * chunk).min(bn);
+            if lo >= hi {
+                continue;
+            }
+            let (ps, ms, ss) = (&bp[lo..hi], &bm[lo..hi], &bs[lo..hi]);
+            sc.spawn(move || {
+                let mut local = vec![false; hi - lo];
+                warpseal::ed25519::verify_batch(ps, ms, ss, &mut local);
+                black_box(local);
+            });
+        }
+    });
+    let dt_mt = t0.elapsed();
+    let _ = (EdSig::from_bytes, EdVk::from_bytes);
+    println!();
+    println!("--- Batched ed25519 throughput (16,384 signatures) ---");
+    println!(
+        "  aws-lc-rs 1 (1 thread, est):      {:8.2} ms  ({:.2} us/sig)",
+        us_awslc * bn as f64 / 1e3,
+        us_awslc
+    );
+    println!(
+        "  warpseal batch (1 thread):        {:8.2} ms  ({:.2} us/sig)",
+        dt_1t.as_secs_f64() * 1e3,
+        dt_1t.as_secs_f64() * 1e6 / bn as f64
+    );
+    println!(
+        "  warpseal batch ({:2} threads):      {:8.2} ms  ({:.2} us/sig, {:.2}M sig/s)",
+        threads,
+        dt_mt.as_secs_f64() * 1e3,
+        dt_mt.as_secs_f64() * 1e6 / bn as f64,
+        bn as f64 / dt_mt.as_secs_f64() / 1e6
+    );
 }

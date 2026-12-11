@@ -16,6 +16,7 @@
 
 pub(crate) mod safegcd;
 
+pub mod ed25519;
 pub mod keccak;
 pub mod secp256k1;
 pub mod secp256r1;
