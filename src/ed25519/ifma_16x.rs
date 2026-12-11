@@ -980,13 +980,16 @@ unsafe fn verify_batch_stages(
     }
 
     // 5. Branchless Booth digits for 253-bit scalars s (w_B = 11 -> 23 windows) & k (w_A = 5 -> 51 windows)
-    // Note: max bit is 252; w=11 covers bits 0..253 (23 windows: 0, 11, ..., 242; top window 22 has bit 242..252 -> 11 bits -> signed max 1024!).
-    // w=5 covers bits 0..255 (51 windows: 0, 5, ..., 250 -> top window 50 covers bits 250..252 -> signed max 16!).
     let mut b_digs = [[0i32; 16]; 23];
     for win in 0..23 {
         for i in 0..16 {
             b_digs[win][i] = booth_digit_branchless(&s_arr[i], win, 11);
         }
+    }
+    // Bit 252 is a magnitude bit, not a sign bit. When set, s < L
+    // forces bits 241..251 to zero, so the last digit is +1024, not -1024.
+    for d in &mut b_digs[22] {
+        *d = d.abs();
     }
     let mut a_digs = [[0i32; 16]; 51];
     for win in 0..51 {

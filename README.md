@@ -198,6 +198,7 @@ src/
 - `secp256k1`: 4,000+ differential vectors + 27+ edge cases (`0..=33` batch sizes, `recid ∈ {0..3, 4, 255}`, `r = p - n`, non-residues, high-`s`, `Q = O`, `Q = 2G`).
 - `secp256r1`: 512 mixed valid / high-`s` / off-curve / invalid vectors + cross-checks against `aws-lc-rs` & `ring` + EIP-7951 edge cases (`len != 160`, `r/s ∈ {0, n}`, `qx/qy >= p`, `h >= n`, `Q = G -> 2G`, `Q = -G -> O`).
 - `keccak`: exhaustive lengths `0..=420` bytes + heterogeneous 8-way batches across 136-byte rate boundaries.
+- **Formal verification ([`proofs/`](proofs/README.md))**: 51 Z3 SMT theorem groups (`python3 -B proofs/verify.py`, ~1.3s) machine-checking 52-bit IFMA limb bounds, no-overflow closure, `mod p` congruence, Booth/wNAF scalar recoding, and the Ed25519 Y-first finalizer + 16-lane batch inversion.
 
 ## Roadmap
 

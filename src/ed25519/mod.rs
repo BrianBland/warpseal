@@ -165,6 +165,21 @@ mod tests {
     }
 
     #[test]
+    fn batch_scalar_with_bit_252_set() {
+        // A = identity removes the challenge term; R = [2^252]B.
+        let mut identity = [0; 32];
+        identity[0] = 1;
+        let mut sig = [0; 64];
+        sig[..32].copy_from_slice(&[
+            184, 66, 28, 3, 173, 44, 3, 142, 172, 215, 152, 41, 19, 198, 2, 41,
+            181, 212, 231, 207, 204, 139, 131, 236, 53, 199, 156, 116, 183, 173, 133, 95,
+        ]);
+        sig[63] = 0x10;
+        assert!(verify(&identity, b"", &sig));
+        assert_eq!(verify_batch_16(&[identity; 16], &[b""; 16], &[sig; 16]), [true; 16]);
+    }
+
+    #[test]
     fn batch_identity_and_noncanonical_neighbours() {
         // For A = R = identity and S = 0 the exact (uncofactored) equation holds.
         let mut identity = [0; 32];

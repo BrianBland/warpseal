@@ -37,8 +37,8 @@ const P52: [u64; 5] = [
     0x0000_FFFF_FFFF_0000, // 2^48 - 2^16
 ];
 
-// Borrow-free 2*P in 5x52: every limb[0..4] >= 2^52 - 1 and limb[4] >= 2*P52[4] - 1,
-// so a + TWO_P - b never underflows for any b < 2*P and yields < 4*P.
+// Redundant 2*P: low limbs can subtract any normalized digit without borrow.
+// At b = 2*P - 1 the top needs a carry from below, so subtract it last.
 const TWO_P: [u64; 5] = [
     0x001F_FFFF_FFFF_FFFE,
     0x0010_1FFF_FFFF_FFFE,
@@ -47,7 +47,7 @@ const TWO_P: [u64; 5] = [
     0x0001_FFFF_FFFD_FFFF,
 ];
 
-// Borrow-free 4*P in 5x52: for subtracting values up to < 3*P (or subtracting two values < 2*P).
+// Redundant 4*P for two subtrahends < 2*P. Again, subtract the top last.
 const FOUR_P: [u64; 5] = [
     0x003F_FFFF_FFFF_FFFC,
     0x0020_3FFF_FFFF_FFFC,
@@ -230,7 +230,13 @@ impl Fe8 {
     #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
     #[inline]
     unsafe fn fold_256(self) -> Self {
-        let mut s = self.carry_norm();
+        self.carry_norm().fold_normalized()
+    }
+
+    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[inline]
+    unsafe fn fold_normalized(self) -> Self {
+        let mut s = self;
         let m48 = _mm512_set1_epi64(MASK48 as i64);
         let q = _mm512_srli_epi64::<48>(s.l[4]);
         s.l[4] = _mm512_and_si512(s.l[4], m48);
@@ -296,48 +302,55 @@ impl Fe8 {
     #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
     #[inline]
     unsafe fn sub(self, rhs: Self) -> Self {
-        Self {
+        let mut s = Self {
             l: [
                 _mm512_sub_epi64(_mm512_add_epi64(self.l[0], _mm512_set1_epi64(TWO_P[0] as i64)), rhs.l[0]),
                 _mm512_sub_epi64(_mm512_add_epi64(self.l[1], _mm512_set1_epi64(TWO_P[1] as i64)), rhs.l[1]),
                 _mm512_sub_epi64(_mm512_add_epi64(self.l[2], _mm512_set1_epi64(TWO_P[2] as i64)), rhs.l[2]),
                 _mm512_sub_epi64(_mm512_add_epi64(self.l[3], _mm512_set1_epi64(TWO_P[3] as i64)), rhs.l[3]),
-                _mm512_sub_epi64(_mm512_add_epi64(self.l[4], _mm512_set1_epi64(TWO_P[4] as i64)), rhs.l[4]),
+                _mm512_add_epi64(self.l[4], _mm512_set1_epi64(TWO_P[4] as i64)),
             ],
         }
-        .carry_norm()
+        .carry_norm();
+        s.l[4] = _mm512_sub_epi64(s.l[4], rhs.l[4]);
+        s
     }
 
     /// `a + 4*P - b - c`, folded to `< 1.01*P` (valid for any `b, c < 2*P`).
     #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
     #[inline]
     unsafe fn sub_sub_fold(self, b: Self, c: Self) -> Self {
-        Self {
+        let mut s = Self {
             l: [
                 _mm512_sub_epi64(_mm512_sub_epi64(_mm512_add_epi64(self.l[0], _mm512_set1_epi64(FOUR_P[0] as i64)), b.l[0]), c.l[0]),
                 _mm512_sub_epi64(_mm512_sub_epi64(_mm512_add_epi64(self.l[1], _mm512_set1_epi64(FOUR_P[1] as i64)), b.l[1]), c.l[1]),
                 _mm512_sub_epi64(_mm512_sub_epi64(_mm512_add_epi64(self.l[2], _mm512_set1_epi64(FOUR_P[2] as i64)), b.l[2]), c.l[2]),
                 _mm512_sub_epi64(_mm512_sub_epi64(_mm512_add_epi64(self.l[3], _mm512_set1_epi64(FOUR_P[3] as i64)), b.l[3]), c.l[3]),
-                _mm512_sub_epi64(_mm512_sub_epi64(_mm512_add_epi64(self.l[4], _mm512_set1_epi64(FOUR_P[4] as i64)), b.l[4]), c.l[4]),
+                _mm512_add_epi64(self.l[4], _mm512_set1_epi64(FOUR_P[4] as i64)),
             ],
         }
-        .fold_256()
+        .carry_norm();
+        s.l[4] = _mm512_sub_epi64(s.l[4], b.l[4]);
+        s.l[4] = _mm512_sub_epi64(s.l[4], c.l[4]);
+        s.fold_normalized()
     }
 
     /// `2*P - self` (valid for any `self < 2*P`).
     #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
     #[inline]
     unsafe fn neg(self) -> Self {
-        Self {
+        let mut s = Self {
             l: [
                 _mm512_sub_epi64(_mm512_set1_epi64(TWO_P[0] as i64), self.l[0]),
                 _mm512_sub_epi64(_mm512_set1_epi64(TWO_P[1] as i64), self.l[1]),
                 _mm512_sub_epi64(_mm512_set1_epi64(TWO_P[2] as i64), self.l[2]),
                 _mm512_sub_epi64(_mm512_set1_epi64(TWO_P[3] as i64), self.l[3]),
-                _mm512_sub_epi64(_mm512_set1_epi64(TWO_P[4] as i64), self.l[4]),
+                _mm512_set1_epi64(TWO_P[4] as i64),
             ],
         }
-        .carry_norm()
+        .carry_norm();
+        s.l[4] = _mm512_sub_epi64(s.l[4], self.l[4]);
+        s
     }
 
     #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
@@ -1203,4 +1216,24 @@ pub(crate) unsafe fn verify_batch_16_ifma(
         out[i] = valid[i] && ((inf_bits >> i) & 1 == 0) && ((ok_bits >> i) & 1 == 1);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtract_at_redundant_bias_boundary() {
+        if crate::secp256k1::has_avx512_ifma() {
+            unsafe {
+                // Normalized digits of 2p-1. The top digit exceeds TWO_P[4].
+                let b = Fe8::from_const([0xffffffffffffd, 0x1fffffffffff, 0, 0x2000000000, 0x1fffffffe0000]);
+                let zero = Fe8::zero();
+                for r in [zero.sub(b), b.neg()] {
+                    assert_eq!(r.to_8x4u64_canonical(), [[1, 0, 0, 0]; 8]);
+                }
+                assert_eq!(zero.sub_sub_fold(b, b).to_8x4u64_canonical(), [[2, 0, 0, 0]; 8]);
+            }
+        }
+    }
 }
