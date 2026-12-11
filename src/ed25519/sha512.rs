@@ -127,7 +127,7 @@ pub(crate) fn sha512_ram(r: &[u8; 32], a: &[u8; 32], msg: &[u8]) -> [u8; 64] {
 
 /// 8-way AVX-512 ZMM `SHA-512(r[i] || a[i] || msg[i])` for equal-length messages (or falls back per-lane).
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,avx512vl,avx512bw")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 pub(crate) unsafe fn sha512_ram_x8_avx512(
     rs: &[[u8; 32]; 8],
     as_: &[[u8; 32]; 8],
@@ -163,7 +163,8 @@ pub(crate) unsafe fn sha512_ram_x8_avx512(
         _mm512_set1_epi64(IV[7] as i64),
     ];
 
-    let compress_x8 = |state: &mut [__m512i; 8], mut w: [__m512i; 16]| {
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
+    unsafe fn compress_x8(state: &mut [__m512i; 8], mut w: [__m512i; 16]) {
         let mut a = state[0];
         let mut b = state[1];
         let mut c = state[2];
@@ -233,7 +234,7 @@ pub(crate) unsafe fn sha512_ram_x8_avx512(
         state[5] = _mm512_add_epi64(state[5], f);
         state[6] = _mm512_add_epi64(state[6], g);
         state[7] = _mm512_add_epi64(state[7], h);
-    };
+    }
 
     let total_len = 64usize + mlen;
     let total_bits = (total_len as u128) * 8;
@@ -244,17 +245,17 @@ pub(crate) unsafe fn sha512_ram_x8_avx512(
         let start = blk * 128;
         for lane in 0..8 {
             blk_bufs[lane].fill(0);
-            for pos in 0..128 {
-                let gpos = start + pos;
-                if gpos < 32 {
-                    blk_bufs[lane][pos] = rs[lane][gpos];
-                } else if gpos < 64 {
-                    blk_bufs[lane][pos] = as_[lane][gpos - 32];
-                } else if gpos < total_len {
-                    blk_bufs[lane][pos] = msgs[lane][gpos - 64];
-                } else if gpos == total_len {
-                    blk_bufs[lane][pos] = 0x80;
-                }
+            let buf = &mut blk_bufs[lane];
+            if blk == 0 {
+                buf[..32].copy_from_slice(&rs[lane]);
+                buf[32..64].copy_from_slice(&as_[lane]);
+            }
+            let dst = 64usize.saturating_sub(start);
+            let src = start.saturating_sub(64).min(mlen);
+            let take = (128 - dst).min(mlen - src);
+            buf[dst..dst + take].copy_from_slice(&msgs[lane][src..src + take]);
+            if total_len / 128 == blk {
+                buf[total_len % 128] = 0x80;
             }
             if blk + 1 == n_blocks {
                 blk_bufs[lane][112..128].copy_from_slice(&total_bits.to_be_bytes());

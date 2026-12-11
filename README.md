@@ -11,7 +11,7 @@
 - **Zero runtime dependencies**: pure Rust + inline assembly, no C toolchain.
 - **`secp256k1` `ecrecover`**: **3.06 µs/sig** 16-way IFMA on 1T (**7.5×** vs `secp256k1` C, **36×** vs `k256`); **3.11M/s** on 16T / **4.06M/s** on 32T (**6.5×** vs `secp256k1` C at the same thread count).
 - **`secp256r1` (`P256VERIFY`)**: **5.84 µs/sig** 16-way IFMA on 1T (**5.4×** vs `aws-lc-rs`, **5.2×** vs `ring`, **22×** vs `p256`); **1.87M/s** on 16T / **2.24M/s** on 32T (**5.0×–5.1×** vs `aws-lc-rs` at the same thread count).
-- **`ed25519`**: **4.97 µs/sig** 16-way IFMA on 1T with exact per-sig `[bool; 16]` (**4.0×** vs `aws-lc-rs`, **2.1×** vs `ed25519-dalek` randomized batch); **1.79M/s** on 16T / **2.23M/s** on 32T (**3.2×** vs `aws-lc-rs`, **1.8×** vs `dalek` batch at the same thread count).
+- **`ed25519`**: **3.57 µs/sig** (`x86-64-v3`) / **3.07 µs/sig** (`native`) 16-way IFMA on 1T with exact per-sig `[bool; 16]` (**5.6×–6.5×** vs `aws-lc-rs`, **3.0×–3.3×** vs `ed25519-dalek` batch); **2.80M/s** on 16T / **3.16M/s** (`3.88M/s` `native`) on 32T.
 - **Keccak-256 (32B)**: **18.7 ns/hash** 8-way ZMM (`53.6M/s`, **10.7×–13.9×** vs `keccak-asm 0.1.9`) and **147.6 ns/hash** 1-way (**1.35×–1.76×** vs `keccak-asm`).
 - **SHA-256 (32B)**: **12.3 ns/hash** 16-way ZMM (`81.0M/s`, **2.8×** vs `sha2`, **3.1×** vs `aws-lc-rs`, **5.0×** vs `ring`) and **17.2 ns/hash** 1-way SHA-NI (**2.0×** vs `sha2`).
 - **Portable runtime dispatch**: standard `-C target-cpu=x86-64-v3` binaries dispatch BMI2+ADX, SHA-NI, AVX-512VL, and AVX-512 IFMA automatically, with portable fallbacks on ARM64 and older x86-64 CPUs.
@@ -64,11 +64,11 @@ Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** with portable `-C target-
 
 | Implementation | 1T Latency (`x86-64-v3`) | 1T vs `aws-lc` | 16T Pool (16,384 sigs) | 32T SMT Pool | Same-T vs `aws-lc` (16T / 32T) |
 |---|---:|---:|---:|---:|---:|
-| `ring 0.17` (BoringSSL) | 27.72 µs/sig | 0.72× | 412k/s (39.8 ms) | 523k/s | 0.74× / 0.75× |
-| `ed25519-dalek 2` (1-way) | 24.56 µs/sig | 0.81× | 560k/s (29.3 ms) | 643k/s | 1.00× / 0.93× |
-| `aws-lc-rs 1` (AWS-LC C/asm) | 19.93 µs/sig | 1.00× | 558k/s (29.3 ms) | 693k/s | 1.00× / 1.00× |
-| `ed25519-dalek 2` (`verify_batch` 16\*) | 10.67 µs/sig | 1.87× | 1.00M/s (16.4 ms) | 1.27M/s | 1.79× / 1.83× |
-| `warpseal` 16-way IFMA (exact `[bool; 16]`) | **4.97 µs/sig** | **4.01×** | **1.79M/s** (9.17 ms) | **2.23M/s** (7.35 ms) | **3.20× / 3.21×** *(1.78× vs `dalek`\*)* |
+| `ring 0.17` (BoringSSL) | 27.89 µs/sig | 0.72× | 458k/s (35.8 ms) | 545k/s | 0.88× / 0.74× |
+| `ed25519-dalek 2` (1-way) | 25.70 µs/sig | 0.78× | 478k/s (34.3 ms) | 686k/s | 0.91× / 0.93× |
+| `aws-lc-rs 1` (AWS-LC C/asm) | 19.95 µs/sig | 1.00× | 523k/s (31.3 ms) | 740k/s | 1.00× / 1.00× |
+| `ed25519-dalek 2` (`verify_batch` 16\*) | 10.85 µs/sig | 1.84× | 1.21M/s (13.5 ms) | 1.49M/s | 2.32× / 2.01× |
+| `warpseal` 16-way IFMA (exact `[bool; 16]`) | **3.57 µs/sig** *(3.07 nat)* | **5.59×** *(6.47× nat)* | **2.80M/s** *(2.87M nat)* | **3.16M/s** *(3.88M nat)* | **5.36× / 4.27×** *(5.25× nat; 2.13–2.31× vs `dalek`\*)* |
 
 *\*`ed25519-dalek::verify_batch` returns a single all-or-nothing `Result`; `warpseal` returns an exact per-signature `[bool; 16]`. All-core 16T scaling is ~9.5–10.8× over 1T on this Zen 5 APU because 1T boosts to ~5.15 GHz while all-core AVX-512 load runs at lower TDP-limited clocks; SIMD batching and multithreading still multiply cleanly across all thread counts.*
 
@@ -101,6 +101,18 @@ Measured on **AMD Ryzen AI MAX+ 395 (Zen 5, 16c/32t)** with portable `-C target-
 | `sha2 0.10` (RustCrypto) | 34.3 ns/h (`29.2M/s`) | 56.8 ns/h (`17.6M/s`) | 1.00× | 1.11× |
 | `warpseal` 1-way (SHA-NI) | **17.2 ns/h** (`58.1M/s`) | **36.0 ns/h** (`27.8M/s`) | **1.99×** | **2.21×** |
 | `warpseal` 16-way (AVX-512 ZMM) | **12.3 ns/h** (`81.0M/s`) | **26.4 ns/h** (`37.8M/s`) | **2.78×** | **3.08×** |
+
+### Head-to-Head vs Specialized AVX-512 C / Asm Libraries (Pinned Zen 5, 1 Core, `native`)
+
+| Primitive | Specialized AVX-512 Competitor | Competitor | `warpseal` (`native`) | Speedup |
+|---|---|---:|---:|---:|
+| `secp256k1` `ecrecover` | `atomicincrement/asmcrypto` (8-way AVX-512) | 15.93 µs/sig | **2.98 µs/sig** | **5.34×** |
+| `secp256r1` (`P256VERIFY`) | Intel `ipp-crypto` `crypto_mb` (`mbx_nistp256_ecdsa_verify_mb8`) | 9.89 µs/sig | **5.76 µs/sig** | **1.72×** |
+| `Keccak-256` (32B) | Official `XKCP` (`KeccakP1600times8_AVX512`, `AddLanesAll`) | 24.9 ns/h *(181.7 ns 1-way)* | **18.6 ns/h** *(148.6 ns 1-way)* | **1.34×** *(1.22× 1-way)* |
+| `SHA-256` (32B) | Intel `isa-l_crypto` (`isal_sha256_ctx_mgr_submit`, AVX-512)\* | 41.7 ns/h | **10.4 ns/h** | **4.01×** |
+| `Ed25519` (200B, exact) | `narya-ed25519` (Go + AVX-512 IFMA asm, batch 64) | 3.59 µs/sig *(5.00 µs `crypto_mb`)* | **3.12 µs/sig** *(3.07 µs 64B)* | **1.15×** *(1.60× `crypto_mb`)* |
+
+*\*Intel `isa-l_crypto`'s raw unpadded 16-lane assembly compress kernel (`sha256_mb_x16_avx512`) floors at `9.9 ns/h` (1-block) / `16.4 ns/h` (2-block); `warpseal`'s full end-to-end 32B digest (`10.4 ns/h`) is within 5% of that raw kernel floor while running 4× faster than ISA-L's public multi-buffer manager API.*
 
 Reproduce:
 

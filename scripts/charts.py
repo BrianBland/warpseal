@@ -320,27 +320,29 @@ def build_all() -> None:
     ed_left = {
         "title": "Single-core latency (us/sig, lower is better, log)",
         "log": True,
-        "ticks": [3.0, 6.0, 12.0, 24.0, 35.0],
-        "tick_labels": [(3.0, "3"), (6.0, "6"), (12.0, "12"), (24.0, "24"), (35.0, "35")],
+        "ticks": [2.5, 5.0, 10.0, 20.0, 35.0],
+        "tick_labels": [(2.5, "2.5"), (5.0, "5"), (10.0, "10"), (20.0, "20"), (35.0, "35")],
         "rows": [
-            ("ring 0.17 (BoringSSL)", 27.72, "27.72 us", "other", False),
-            ("ed25519-dalek 2 (1-way)", 24.56, "24.56 us", "ref_alt", False),
-            ("aws-lc-rs 1 (AWS-LC C)", 19.93, "19.93 us", "ref_c", False),
-            ("dalek 2 batch16*", 10.67, "10.67 us", "ref_alt", False),
-            ("warpseal 16-way IFMA", 4.97, "4.97 us", "warp_batch", True),
+            ("ring 0.17 (BoringSSL)", 27.89, "27.89 us", "other", False),
+            ("ed25519-dalek 2 (1-way)", 25.70, "25.70 us", "ref_alt", False),
+            ("aws-lc-rs 1 (AWS-LC C)", 19.95, "19.95 us", "ref_c", False),
+            ("dalek 2 batch16*", 10.85, "10.85 us", "ref_alt", False),
+            ("warpseal 16-way (v3)", 3.57, "3.57 us", "warp_batch", True),
+            ("warpseal 16-way (nat)", 3.07, "3.07 us", "warp_batch", True),
         ],
     }
     ed_right = {
         "title": "16-core threadpool (16T vs 16T, sigs/sec, higher is better, log)",
         "log": True,
-        "ticks": [200.0, 500.0, 1100.0, 2200.0],
-        "tick_labels": [(200.0, "200k"), (500.0, "500k"), (1100.0, "1.1M"), (2200.0, "2.2M")],
+        "ticks": [300.0, 700.0, 1500.0, 3500.0],
+        "tick_labels": [(300.0, "300k"), (700.0, "700k"), (1500.0, "1.5M"), (3500.0, "3.5M")],
         "rows": [
-            ("ring 0.17 (16T)", 411.5, "412k/s", "other", False),
-            ("aws-lc-rs 1 (16T)", 558.4, "558k/s", "ref_c", False),
-            ("ed25519-dalek 2 (16T)", 559.6, "560k/s", "ref_alt", False),
-            ("dalek 2 batch16* (16T)", 1001.1, "1.00M/s", "ref_alt", False),
-            ("warpseal 16-way (16T)", 1786.5, "1.79M/s", "warp_batch", True),
+            ("ring 0.17 (16T)", 458.0, "458k/s", "other", False),
+            ("ed25519-dalek 2 (16T)", 477.5, "478k/s", "ref_alt", False),
+            ("aws-lc-rs 1 (16T)", 522.8, "523k/s", "ref_c", False),
+            ("dalek 2 batch16* (16T)", 1213.3, "1.21M/s", "ref_alt", False),
+            ("warpseal 16-way (16T)", 2802.6, "2.80M/s", "warp_batch", True),
+            ("warpseal 16-way nat", 2869.0, "2.87M/s", "warp_batch", True),
         ],
     }
     ed_legend = [
@@ -374,7 +376,7 @@ def build_all() -> None:
         (OUT / f"zen5-ed25519-{theme}.svg").write_text(
             render_dual_panel(
                 "Ed25519 verify — AMD Ryzen AI MAX+ 395 (Zen 5)",
-                "Portable -C target-cpu=x86-64-v3 binary; exact [bool; 16]; right: 16T warm pool (32T SMT: 2.23M/s vs 693k/s aws-lc / 1.27M/s dalek*)",
+                "64B msgs; exact [bool; 16]; left: 1T pinned core, right: 16T warm pool (32T SMT: 3.16M/s v3 / 3.88M/s nat vs 740k/s aws-lc)",
                 ed_legend,
                 ed_left,
                 ed_right,

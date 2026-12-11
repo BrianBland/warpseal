@@ -696,10 +696,11 @@ fn main() {
     bench_sha256_size::<64>("64B", 400_000);
     bench_ecrecover();
     bench_p256verify();
-    bench_ed25519();
+    bench_ed25519::<64>();
+    bench_ed25519::<200>();
 }
 
-fn bench_ed25519() {
+fn bench_ed25519<const MSG_LEN: usize>() {
     use ed25519_dalek::{Signature as EdSig, Signer, SigningKey as EdSk, VerifyingKey as EdVk};
 
     let mut rng = StdRng::seed_from_u64(0xED25_5191);
@@ -715,8 +716,8 @@ fn bench_ed25519() {
         rng.fill(&mut seed);
         let sk = EdSk::from_bytes(&seed);
         let vk = sk.verifying_key();
-        let mut msg = [0u8; 32];
-        rng.fill(&mut msg);
+        let mut msg = [0u8; MSG_LEN];
+        rng.fill(&mut msg[..]);
         let sig = sk.sign(&msg);
         let pk_b = vk.to_bytes();
         let sig_b = sig.to_bytes();
@@ -729,7 +730,7 @@ fn bench_ed25519() {
     }
     let msg_slices: Vec<&[u8]> = msgs.iter().map(|m| m.as_slice()).collect();
 
-    println!();
+    println!("\nEd25519: {MSG_LEN}-byte messages");
 
     // 1. ed25519-dalek 2 (1-way)
     let it = 5_000usize;
@@ -829,6 +830,29 @@ fn bench_ed25519() {
         us_dalek / us_w16,
         us_dalek_b / us_w16
     );
+
+    // Compare at the caller-visible batch sizes used by narya, including the
+    // cost of underfilling the SIMD kernel at batch 8.
+    for width in [8, 64] {
+        let mut out = vec![false; width];
+        let count = batches * 16;
+        let start = Instant::now();
+        let mut ok = 0;
+        for i in (0..count).step_by(width) {
+            let base = i % n;
+            let range = base..base + width;
+            warpseal::ed25519::verify_batch(
+                black_box(&pubs[range.clone()]),
+                black_box(&msg_slices[range.clone()]),
+                black_box(&sigs[range]),
+                &mut out,
+            );
+            ok += out.iter().filter(|&&v| v).count();
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / count as f64;
+        assert_eq!(ok, count);
+        println!("ed25519  warpseal (batch {width}): {us:.3} us/sig");
+    }
 
     // 7. Apples-to-apples multi-core Ed25519 throughput (16,384 signatures, warm persistent threadpool)
     let bn = 16_384usize;

@@ -6,7 +6,7 @@
 //!   zero-`vpmadd52` shift-add `19 * hi` reduction.
 //! - 2x 8-way AVX-512 ZMM SHA-512 for `k = SHA-512(R || A || M) mod L`.
 //! - 16-way IFMA decompression of both `A` and `R` via `(p-5)/8` addition chain (zero inversions).
-//! - Complete twisted Edwards extended coordinates (`4M + 4S` dbl, `7M` affine Niels `B` add,
+//! - Complete twisted Edwards extended coordinates (`3M + 4S` projective or `4M + 4S` extended dbl, `7M` affine Niels `B` add,
 //!   `8M` projective Niels `A` add) with zero collision branches and zero final inversion.
 
 #![cfg(target_arch = "x86_64")]
@@ -16,7 +16,7 @@ use core::arch::x86_64::*;
 use core::mem::MaybeUninit;
 
 use super::{
-    field::M51,
+    field::{Fe, M51},
     scalar::{parse_canonical_le, reduce_512_mod_l},
     sha512::sha512_ram_x8_avx512,
     table::ED25519_B_11BIT_51,
@@ -44,7 +44,7 @@ const SQRT_M1_51: [u64; 5] = [
     0x2b8324804fc1d,
 ];
 
-/// 8-way `F_{2^255-19}` element in 5x51-bit limbs (each limb <= 52 bits before mul/sqr -> <= 51 bits after reduce).
+/// 8-way `F_{2^255-19}` element in 5x51-bit limbs (loose limbs below 2^51 + 19 * 4096).
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
 struct Fe8 {
@@ -52,14 +52,14 @@ struct Fe8 {
 }
 
 impl Fe8 {
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn zero() -> Self {
         let z = _mm512_setzero_si512();
         Self { l: [z; 5] }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn one() -> Self {
         let z = _mm512_setzero_si512();
@@ -68,7 +68,7 @@ impl Fe8 {
         }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn from_const(c: [u64; 5]) -> Self {
         Self {
@@ -82,7 +82,7 @@ impl Fe8 {
         }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn from_8x5u64(vals: &[[u64; 5]; 8]) -> Self {
         let mut l0 = [0u64; 8];
@@ -109,7 +109,7 @@ impl Fe8 {
     }
 
     /// `19 * x` using 3 shifts+adds (`(x << 4) + (x << 1) + x`), zero IFMA ops!
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn mul19(x: __m512i) -> __m512i {
         let x16 = _mm512_slli_epi64::<4>(x);
@@ -117,39 +117,39 @@ impl Fe8 {
         _mm512_add_epi64(_mm512_add_epi64(x16, x2), x)
     }
 
-    /// Carry-propagate 5 limbs strictly into `[0, 2^51)`.
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    /// Carry all five coefficients concurrently. The largest input (from fold_51)
+    /// is below 2^63, so even limb 0 stays below 2^51 + 19 * 4096.
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
-    unsafe fn reduce(mut self) -> Self {
-        let m51 = _mm512_set1_epi64(M51 as i64);
-        let c0 = _mm512_srli_epi64::<51>(self.l[0]);
-        self.l[0] = _mm512_and_si512(self.l[0], m51);
-        self.l[1] = _mm512_add_epi64(self.l[1], c0);
-        let c1 = _mm512_srli_epi64::<51>(self.l[1]);
-        self.l[1] = _mm512_and_si512(self.l[1], m51);
-        self.l[2] = _mm512_add_epi64(self.l[2], c1);
-        let c2 = _mm512_srli_epi64::<51>(self.l[2]);
-        self.l[2] = _mm512_and_si512(self.l[2], m51);
-        self.l[3] = _mm512_add_epi64(self.l[3], c2);
-        let c3 = _mm512_srli_epi64::<51>(self.l[3]);
-        self.l[3] = _mm512_and_si512(self.l[3], m51);
-        self.l[4] = _mm512_add_epi64(self.l[4], c3);
-        let c4 = _mm512_srli_epi64::<51>(self.l[4]);
-        self.l[4] = _mm512_and_si512(self.l[4], m51);
-        self.l[0] = _mm512_add_epi64(self.l[0], Self::mul19(c4));
-        let c0b = _mm512_srli_epi64::<51>(self.l[0]);
-        self.l[0] = _mm512_and_si512(self.l[0], m51);
-        self.l[1] = _mm512_add_epi64(self.l[1], c0b);
-        self
+    unsafe fn reduce(self) -> Self {
+        let mask = _mm512_set1_epi64(M51 as i64);
+        let mut l = self.l;
+        for i in 0..5 {
+            let carry = _mm512_srli_epi64::<51>(self.l[(i + 4) % 5]);
+            l[i] = _mm512_add_epi64(
+                _mm512_and_si512(self.l[i], mask),
+                if i == 0 { Self::mul19(carry) } else { carry },
+            );
+        }
+        Self { l }
     }
 
     /// Strict canonical reduction into `[0, 2^255 - 19)`.
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn canonical(self) -> Self {
-        let mut s = self.reduce();
+        let mut s = self;
         let m51 = _mm512_set1_epi64(M51 as i64);
         let c19 = _mm512_set1_epi64(19);
+        // Fully propagate the loose carries before testing against p.
+        for i in 0..4 {
+            let c = _mm512_srli_epi64::<51>(s.l[i]);
+            s.l[i] = _mm512_and_si512(s.l[i], m51);
+            s.l[i + 1] = _mm512_add_epi64(s.l[i + 1], c);
+        }
+        let c = _mm512_srli_epi64::<51>(s.l[4]);
+        s.l[4] = _mm512_and_si512(s.l[4], m51);
+        s.l[0] = _mm512_add_epi64(s.l[0], Self::mul19(c));
         // Check if s + 19 >= 2^255
         let q = _mm512_srli_epi64::<51>(_mm512_add_epi64(s.l[0], c19));
         let q = _mm512_srli_epi64::<51>(_mm512_add_epi64(s.l[1], q));
@@ -174,7 +174,7 @@ impl Fe8 {
         s
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn is_zero_mask(self) -> __mmask8 {
         let c = self.canonical();
@@ -185,14 +185,14 @@ impl Fe8 {
         _mm512_cmpeq_epu64_mask(any, _mm512_setzero_si512())
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn is_odd_mask(self) -> __mmask8 {
         let c = self.canonical();
         _mm512_test_epi64_mask(c.l[0], _mm512_set1_epi64(1))
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn add(self, rhs: Self) -> Self {
         Self {
@@ -207,7 +207,7 @@ impl Fe8 {
         .reduce()
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn dbl(self) -> Self {
         Self {
@@ -223,7 +223,7 @@ impl Fe8 {
     }
 
     /// `a + 2*P - b` (valid for all limbs `< 2^52 - 38`, i.e., all reduced `Fe8`).
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn sub(self, rhs: Self) -> Self {
         let p2_0 = _mm512_set1_epi64(((1u64 << 52) - 38) as i64);
@@ -240,7 +240,7 @@ impl Fe8 {
         .reduce()
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn neg(self) -> Self {
         let p2_0 = _mm512_set1_epi64(((1u64 << 52) - 38) as i64);
@@ -257,7 +257,7 @@ impl Fe8 {
         .reduce()
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn blend(self, other: Self, mask: __mmask8) -> Self {
         Self {
@@ -271,38 +271,24 @@ impl Fe8 {
         }
     }
 
-    /// Fold 10-limb `(lo[0..9], hi[1..10])` (where `hi` has weight `2 * 2^{51*k}`) into 5 limbs `< 2^51`.
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    /// Fold 10-limb `(lo[0..9], hi[1..10])` (where `hi` has weight `2 * 2^{51*k}`) into 5 loose radix-2^51 limbs.
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn fold_51(lo: [__m512i; 10], hi: [__m512i; 10]) -> Self {
-        let m51 = _mm512_set1_epi64(M51 as i64);
-        let mut u = [_mm512_setzero_si512(); 10];
-        let mut carry = _mm512_setzero_si512();
-        for k in 0..9 {
-            let v = _mm512_add_epi64(
-                _mm512_add_epi64(lo[k], _mm512_slli_epi64::<1>(hi[k])),
-                carry,
-            );
-            u[k] = _mm512_and_si512(v, m51);
-            carry = _mm512_srli_epi64::<51>(v);
+        // Fold before carrying: 2^(51*5) = 19 mod p. Each coefficient
+        // contains at most five low and five doubled high 52-bit pieces.
+        // Thus even after folding, it is below 20 * 15 * 2^52 < 2^61.
+        let mut l = [_mm512_setzero_si512(); 5];
+        for i in 0..5 {
+            let low = _mm512_add_epi64(lo[i], _mm512_slli_epi64::<1>(hi[i]));
+            let high = _mm512_add_epi64(lo[i + 5], _mm512_slli_epi64::<1>(hi[i + 5]));
+            l[i] = _mm512_add_epi64(low, Self::mul19(high));
         }
-        u[9] = _mm512_add_epi64(_mm512_slli_epi64::<1>(hi[9]), carry);
-
-        // Zero-IFMA fold: u[0..5] += 19 * u[5..10]
-        Self {
-            l: [
-                _mm512_add_epi64(u[0], Self::mul19(u[5])),
-                _mm512_add_epi64(u[1], Self::mul19(u[6])),
-                _mm512_add_epi64(u[2], Self::mul19(u[7])),
-                _mm512_add_epi64(u[3], Self::mul19(u[8])),
-                _mm512_add_epi64(u[4], Self::mul19(u[9])),
-            ],
-        }
-        .reduce()
+        Self { l }.reduce()
     }
 
     /// 5x51 IFMA multiply: **ONLY 50 `vpmadd52` instructions** (zero IFMA reduction!).
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn mul(self, rhs: Self) -> Self {
         let z = _mm512_setzero_si512();
@@ -325,33 +311,32 @@ impl Fe8 {
     }
 
     /// 5x51 IFMA squaring: **ONLY 30 `vpmadd52` instructions**!
-    /// Because limbs are <= 51 bits, `2 * a[i]` is <= 52 bits — fits directly in `vpmadd52`!
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn sqr(self) -> Self {
         let z = _mm512_setzero_si512();
         let mut lo = [z; 10];
         let mut hi = [z; 10];
         let a = self.l;
-        let d0 = _mm512_slli_epi64::<1>(a[0]);
-        let d1 = _mm512_slli_epi64::<1>(a[1]);
-        let d2 = _mm512_slli_epi64::<1>(a[2]);
-        let d3 = _mm512_slli_epi64::<1>(a[3]);
         macro_rules! mac {
             ($k:expr, $x:expr, $y:expr) => {
                 lo[$k] = _mm512_madd52lo_epu64(lo[$k], $x, $y);
                 hi[$k + 1] = _mm512_madd52hi_epu64(hi[$k + 1], $x, $y);
             };
         }
-        mac!(0, a[0], a[0]);
-        mac!(1, d0, a[1]);
-        mac!(2, d0, a[2]); mac!(2, a[1], a[1]);
-        mac!(3, d0, a[3]); mac!(3, d1, a[2]);
-        mac!(4, d0, a[4]); mac!(4, d1, a[3]); mac!(4, a[2], a[2]);
-        mac!(5, d1, a[4]); mac!(5, d2, a[3]);
-        mac!(6, d2, a[4]); mac!(6, a[3], a[3]);
-        mac!(7, d3, a[4]);
-        mac!(8, a[4], a[4]);
+        // Double cross-products after IFMA, never the loose 52-bit inputs.
+        for i in 0..5 {
+            for j in i + 1..5 {
+                mac!(i + j, a[i], a[j]);
+            }
+        }
+        for i in 0..10 {
+            lo[i] = _mm512_slli_epi64::<1>(lo[i]);
+            hi[i] = _mm512_slli_epi64::<1>(hi[i]);
+        }
+        for i in 0..5 {
+            mac!(2 * i, a[i], a[i]);
+        }
         Self::fold_51(lo, hi)
     }
 }
@@ -363,7 +348,7 @@ struct Fe16 {
     b: Fe8,
 }
 
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 #[inline(never)]
 unsafe fn fe16_mul_out(out: &mut MaybeUninit<Fe16>, x: &Fe16, y: &Fe16) {
     let p = out.as_mut_ptr();
@@ -371,7 +356,7 @@ unsafe fn fe16_mul_out(out: &mut MaybeUninit<Fe16>, x: &Fe16, y: &Fe16) {
     (*p).b = x.b.mul(y.b);
 }
 
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 #[inline(never)]
 unsafe fn fe16_sqr_out(out: &mut MaybeUninit<Fe16>, x: &Fe16) {
     let p = out.as_mut_ptr();
@@ -379,7 +364,7 @@ unsafe fn fe16_sqr_out(out: &mut MaybeUninit<Fe16>, x: &Fe16) {
     (*p).b = x.b.sqr();
 }
 
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 #[inline(never)]
 unsafe fn fe16_sqr_n_inplace(x: &mut Fe16, n: usize) {
     let mut a = x.a;
@@ -393,25 +378,25 @@ unsafe fn fe16_sqr_n_inplace(x: &mut Fe16, n: usize) {
 }
 
 impl Fe16 {
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn zero() -> Self {
         Self { a: Fe8::zero(), b: Fe8::zero() }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn one() -> Self {
         Self { a: Fe8::one(), b: Fe8::one() }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn from_const(c: [u64; 5]) -> Self {
         Self { a: Fe8::from_const(c), b: Fe8::from_const(c) }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn mul(&self, rhs: &Self) -> Self {
         let mut out = MaybeUninit::<Self>::uninit();
@@ -419,7 +404,7 @@ impl Fe16 {
         out.assume_init()
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn sqr(&self) -> Self {
         let mut out = MaybeUninit::<Self>::uninit();
@@ -427,7 +412,7 @@ impl Fe16 {
         out.assume_init()
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn sqr_n(&self, n: usize) -> Self {
         let mut v = *self;
@@ -435,49 +420,49 @@ impl Fe16 {
         v
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn add(&self, rhs: &Self) -> Self {
         Self { a: self.a.add(rhs.a), b: self.b.add(rhs.b) }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn dbl(&self) -> Self {
         Self { a: self.a.dbl(), b: self.b.dbl() }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn sub(&self, rhs: &Self) -> Self {
         Self { a: self.a.sub(rhs.a), b: self.b.sub(rhs.b) }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn neg(&self) -> Self {
         Self { a: self.a.neg(), b: self.b.neg() }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn blend(&self, other: &Self, ma: __mmask8, mb: __mmask8) -> Self {
         Self { a: self.a.blend(other.a, ma), b: self.b.blend(other.b, mb) }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn is_zero_masks(&self) -> (__mmask8, __mmask8) {
         (self.a.is_zero_mask(), self.b.is_zero_mask())
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn is_odd_masks(&self) -> (__mmask8, __mmask8) {
         (self.a.is_odd_mask(), self.b.is_odd_mask())
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline(never)]
     unsafe fn pow_p58(&self) -> Self {
         let t0 = self.sqr();
@@ -524,7 +509,7 @@ struct ProjNiels16 {
 }
 
 impl Ext16 {
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn identity() -> Self {
         Self {
@@ -535,7 +520,7 @@ impl Ext16 {
         }
     }
 
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline]
     unsafe fn to_proj_niels(&self, d2: &Fe16) -> ProjNiels16 {
         ProjNiels16 {
@@ -546,10 +531,10 @@ impl Ext16 {
         }
     }
 
-    /// Complete 16-way doubling (`dbl-2008-hwcd`: 4M + 4S).
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    /// Complete 16-way doubling (`dbl-2008-hwcd`: 3M + 4S, plus 1M if T is needed).
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline(never)]
-    unsafe fn dbl_inplace(&mut self) {
+    unsafe fn dbl_inplace<const NEED_T: bool>(&mut self) {
         let a = self.x.sqr();
         let b = self.y.sqr();
         let c = self.z.sqr().dbl();
@@ -560,13 +545,15 @@ impl Ext16 {
         self.x = e.mul(&f);
         self.y = g.mul(&h);
         self.z = f.mul(&g);
-        self.t = e.mul(&h);
+        if NEED_T {
+            self.t = e.mul(&h);
+        }
     }
 
-    /// Complete 16-way mixed affine Niels addition (`7M`) with masked lane skip.
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    /// Complete 16-way mixed affine Niels addition (`6M` or `7M` with `T`) with masked lane skip.
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline(never)]
-    unsafe fn add_affine_niels_masked(
+    unsafe fn add_affine_niels_masked<const NEED_T: bool>(
         &mut self,
         ypx2: &Fe16,
         ymx2: &Fe16,
@@ -588,17 +575,19 @@ impl Ext16 {
         let nx = e.mul(&f);
         let ny = g.mul(&h);
         let nz = f.mul(&g);
-        let nt = e.mul(&h);
         self.x = self.x.blend(&nx, act_a, act_b);
         self.y = self.y.blend(&ny, act_a, act_b);
         self.z = self.z.blend(&nz, act_a, act_b);
-        self.t = self.t.blend(&nt, act_a, act_b);
+        if NEED_T {
+            let nt = e.mul(&h);
+            self.t = self.t.blend(&nt, act_a, act_b);
+        }
     }
 
-    /// Complete 16-way projective Niels addition (`8M`) with masked lane skip.
-    #[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+    /// Complete 16-way projective Niels addition (`7M` or `8M` with `T`) with masked lane skip.
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
     #[inline(never)]
-    unsafe fn add_proj_niels_masked(
+    unsafe fn add_proj_niels_masked<const NEED_T: bool>(
         &mut self,
         q: &ProjNiels16,
         act_a: __mmask8,
@@ -618,16 +607,18 @@ impl Ext16 {
         let nx = e.mul(&f);
         let ny = g.mul(&h);
         let nz = f.mul(&g);
-        let nt = e.mul(&h);
         self.x = self.x.blend(&nx, act_a, act_b);
         self.y = self.y.blend(&ny, act_a, act_b);
         self.z = self.z.blend(&nz, act_a, act_b);
-        self.t = self.t.blend(&nt, act_a, act_b);
+        if NEED_T {
+            let nt = e.mul(&h);
+            self.t = self.t.blend(&nt, act_a, act_b);
+        }
     }
 }
 
 /// 16-way IFMA Ed25519 decompression (zero inversions). Returns `(x, y, valid_mask_u16)`.
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 #[inline(never)]
 unsafe fn decompress_x16(encoded: &[[u8; 32]; 16]) -> (Fe16, Fe16, u16) {
     let mut y_arr = [[0u64; 5]; 16];
@@ -711,22 +702,32 @@ unsafe fn decompress_x16(encoded: &[[u8; 32]; 16]) -> (Fe16, Fe16, u16) {
     (x, y, valid_mask)
 }
 
-/// 100% branchless AVX-512 select from `[1A..16A]` projective Niels table.
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+/// Direct public-input `vpgatherqq` lookup from `[1A..16A]` projective Niels table.
+///
+/// Layout invariants (all `#[repr(C, align(64))]`):
+/// - `Fe8`: 40 `u64`s (5 limbs × 8 lanes)
+/// - `Fe16`: 80 `u64`s (`a` at +0, `b` at +40)
+/// - `ProjNiels16`: 320 `u64`s (`ypx` +0, `ymx` +80, `z2` +160, `t2d` +240)
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 #[inline]
 unsafe fn select_a16_x16(
     tbl: &[ProjNiels16; 16],
     digs: &[i32; 16],
 ) -> (ProjNiels16, __mmask8, __mmask8) {
-    let mut abs_a = [0u64; 8];
-    let mut abs_b = [0u64; 8];
+    debug_assert_eq!(core::mem::size_of::<Fe8>(), 40 * 8);
+    debug_assert_eq!(core::mem::size_of::<Fe16>(), 80 * 8);
+    debug_assert_eq!(core::mem::size_of::<ProjNiels16>(), 320 * 8);
+
+    let mut off_a = [0i64; 8];
+    let mut off_b = [0i64; 8];
     let mut neg_a = 0u8;
     let mut neg_b = 0u8;
     let mut act_a = 0u8;
     let mut act_b = 0u8;
     for i in 0..8 {
         let d = digs[i];
-        abs_a[i] = d.unsigned_abs() as u64;
+        let k = (d.unsigned_abs() as i64 - 1).max(0);
+        off_a[i] = k * 320 + i as i64;
         if d != 0 {
             act_a |= 1u8 << i;
         }
@@ -734,7 +735,8 @@ unsafe fn select_a16_x16(
             neg_a |= 1u8 << i;
         }
         let d2 = digs[i + 8];
-        abs_b[i] = d2.unsigned_abs() as u64;
+        let k2 = (d2.unsigned_abs() as i64 - 1).max(0);
+        off_b[i] = k2 * 320 + i as i64;
         if d2 != 0 {
             act_b |= 1u8 << i;
         }
@@ -742,31 +744,34 @@ unsafe fn select_a16_x16(
             neg_b |= 1u8 << i;
         }
     }
-    let idx_a = _mm512_loadu_si512(abs_a.as_ptr() as *const _);
-    let idx_b = _mm512_loadu_si512(abs_b.as_ptr() as *const _);
+    let voff_a = _mm512_loadu_si512(off_a.as_ptr() as *const _);
+    let voff_b = _mm512_loadu_si512(off_b.as_ptr() as *const _);
+    let base = tbl.as_ptr() as *const u64;
 
-    let mut ypx_a = tbl[0].ypx.a;
-    let mut ymx_a = tbl[0].ymx.a;
-    let mut z2_a = tbl[0].z2.a;
-    let mut t2d_a = tbl[0].t2d.a;
-    let mut ypx_b = tbl[0].ypx.b;
-    let mut ymx_b = tbl[0].ymx.b;
-    let mut z2_b = tbl[0].z2.b;
-    let mut t2d_b = tbl[0].t2d.b;
-
-    for k in 1..16usize {
-        let vk = _mm512_set1_epi64((k + 1) as i64);
-        let ma = _mm512_cmpeq_epi64_mask(idx_a, vk);
-        let mb = _mm512_cmpeq_epi64_mask(idx_b, vk);
-        ypx_a = ypx_a.blend(tbl[k].ypx.a, ma);
-        ymx_a = ymx_a.blend(tbl[k].ymx.a, ma);
-        z2_a = z2_a.blend(tbl[k].z2.a, ma);
-        t2d_a = t2d_a.blend(tbl[k].t2d.a, ma);
-        ypx_b = ypx_b.blend(tbl[k].ypx.b, mb);
-        ymx_b = ymx_b.blend(tbl[k].ymx.b, mb);
-        z2_b = z2_b.blend(tbl[k].z2.b, mb);
-        t2d_b = t2d_b.blend(tbl[k].t2d.b, mb);
+    macro_rules! gather_fe8 {
+        ($voff:expr, $field_off:expr) => {{
+            let b = base.add($field_off);
+            Fe8 {
+                l: [
+                    _mm512_i64gather_epi64::<8>($voff, b.add(0) as *const _),
+                    _mm512_i64gather_epi64::<8>($voff, b.add(8) as *const _),
+                    _mm512_i64gather_epi64::<8>($voff, b.add(16) as *const _),
+                    _mm512_i64gather_epi64::<8>($voff, b.add(24) as *const _),
+                    _mm512_i64gather_epi64::<8>($voff, b.add(32) as *const _),
+                ],
+            }
+        }};
     }
+
+    let ypx_a = gather_fe8!(voff_a, 0);
+    let ymx_a = gather_fe8!(voff_a, 80);
+    let z2_a = gather_fe8!(voff_a, 160);
+    let t2d_a = gather_fe8!(voff_a, 240);
+
+    let ypx_b = gather_fe8!(voff_b, 40);
+    let ymx_b = gather_fe8!(voff_b, 120);
+    let z2_b = gather_fe8!(voff_b, 200);
+    let t2d_b = gather_fe8!(voff_b, 280);
 
     // Negate lanes with neg mask: swap ypx <-> ymx and negate t2d!
     let nypx_a = ypx_a.blend(ymx_a, neg_a);
@@ -789,7 +794,7 @@ unsafe fn select_a16_x16(
 }
 
 /// 100% branchless AVX-512 `vpgatherqq` from `ED25519_B_11BIT_51` for 8 lanes.
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 #[inline]
 unsafe fn gather_b11_half(digs: &[i32; 8]) -> (Fe8, Fe8, Fe8, __mmask8) {
     let base = ED25519_B_11BIT_51.0.as_ptr() as *const u64;
@@ -841,7 +846,7 @@ unsafe fn gather_b11_half(digs: &[i32; 8]) -> (Fe8, Fe8, Fe8, __mmask8) {
     (nypx, nymx, nt2d, act)
 }
 
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 #[inline]
 unsafe fn prefetch_b11(digs: &[i32; 16]) {
     let base = ED25519_B_11BIT_51.0.as_ptr() as *const u8;
@@ -854,8 +859,9 @@ unsafe fn prefetch_b11(digs: &[i32; 16]) {
     }
 }
 
-#[inline(always)]
-fn booth_digit_branchless(s: &[u64; 4], win: usize, w: usize) -> i32 {
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
+#[inline]
+unsafe fn booth_digit_branchless(s: &[u64; 4], win: usize, w: usize) -> i32 {
     let shift = win * w;
     let bits: u32 = if shift == 0 {
         ((s[0] << 1) & ((1u64 << (w + 1)) - 1)) as u32
@@ -881,11 +887,24 @@ fn booth_digit_branchless(s: &[u64; 4], win: usize, w: usize) -> i32 {
 }
 
 /// 16-way AVX-512 IFMA independent per-signature Ed25519 verification.
-#[target_feature(enable = "avx512f,avx512ifma,avx512vl,avx512bw,avx512dq")]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
 pub(crate) unsafe fn verify_batch_16_ifma(
     pubkeys: &[[u8; 32]; 16],
     msgs: &[&[u8]; 16],
     sigs: &[[u8; 64]; 16],
+) -> [bool; 16] {
+    verify_batch_stages(pubkeys, msgs, sigs, || {})
+}
+
+// The empty observer in production is specialized away. The ignored timing test
+// uses these same stage boundaries without exposing a profiling API.
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
+#[inline]
+unsafe fn verify_batch_stages(
+    pubkeys: &[[u8; 32]; 16],
+    msgs: &[&[u8]; 16],
+    sigs: &[[u8; 64]; 16],
+    mut stage_done: impl FnMut(),
 ) -> [bool; 16] {
     // 1. Parse canonical s < L and split R bytes
     let mut valid_mask = 0u16;
@@ -917,12 +936,31 @@ pub(crate) unsafe fn verify_batch_16_ifma(
         k_arr[i + 8] = reduce_512_mod_l(&h_hi[i]);
     }
 
-    // 3. 16-way IFMA decompression of A and R (zero inversions)
+    stage_done();
+
+    // 3. 16-way IFMA decompression of A ONLY; parse canonical R_y + R_sign without decompressing R.
     let (ax, ay, ok_a) = decompress_x16(pubkeys);
-    let (rx, ry, ok_r) = decompress_x16(&r_bytes);
+    let mut ry_arr = [[0u64; 5]; 16];
+    let mut r_sign = [false; 16];
+    let mut ok_r = 0u16;
+    for i in 0..16 {
+        if let Some((fy, sign)) = Fe::from_ed25519_y(&r_bytes[i]) {
+            ry_arr[i] = fy.0;
+            r_sign[i] = sign;
+            ok_r |= 1u16 << i;
+        } else {
+            ry_arr[i] = [1, 0, 0, 0, 0];
+        }
+    }
+    let ry = Fe16 {
+        a: Fe8::from_8x5u64(&ry_arr[0..8].try_into().unwrap()),
+        b: Fe8::from_8x5u64(&ry_arr[8..16].try_into().unwrap()),
+    };
     valid_mask &= ok_a & ok_r;
 
-    // 4. Build projective Niels table for (-A) = (-ax, ay): [1(-A)..16(-A)] (15 complete adds, zero inv!)
+    stage_done();
+
+    // 4. Build projective Niels table for (-A) = (-ax, ay): [1(-A)..16(-A)] using mixed affine adds (7M each).
     let d2 = Fe16::from_const(D2_51);
     let neg_ax = ax.neg();
     let a1 = Ext16 {
@@ -934,10 +972,10 @@ pub(crate) unsafe fn verify_batch_16_ifma(
     let a1_niels = a1.to_proj_niels(&d2);
     let mut a_tbl = [a1_niels; 16];
     let mut cur = a1;
-    cur.dbl_inplace();
+    cur.dbl_inplace::<true>();
     a_tbl[1] = cur.to_proj_niels(&d2);
     for idx in 2..16 {
-        cur.add_proj_niels_masked(&a1_niels, 0xFF, 0xFF);
+        cur.add_affine_niels_masked::<true>(&a1_niels.ypx, &a1_niels.ymx, &a1_niels.t2d, 0xFF, 0xFF);
         a_tbl[idx] = cur.to_proj_niels(&d2);
     }
 
@@ -968,11 +1006,20 @@ pub(crate) unsafe fn verify_batch_16_ifma(
 
     for bit in (0..=250usize).rev() {
         if bit < 250 {
-            acc.dbl_inplace();
+            // Doubling consumes only X,Y,Z. Materialize T only for an addition.
+            if bit == a_bit || bit == b_bit {
+                acc.dbl_inplace::<true>();
+            } else {
+                acc.dbl_inplace::<false>();
+            }
         }
         if bit == a_bit {
             let (q, act_a, act_b) = select_a16_x16(&a_tbl, &a_digs[a_idx]);
-            acc.add_proj_niels_masked(&q, act_a, act_b);
+            if bit == b_bit {
+                acc.add_proj_niels_masked::<true>(&q, act_a, act_b);
+            } else {
+                acc.add_proj_niels_masked::<false>(&q, act_a, act_b);
+            }
             if a_idx > 0 {
                 a_idx -= 1;
                 a_bit -= 5;
@@ -987,7 +1034,7 @@ pub(crate) unsafe fn verify_batch_16_ifma(
             let ypx = Fe16 { a: ypx_a, b: ypx_b };
             let ymx = Fe16 { a: ymx_a, b: ymx_b };
             let t2d = Fe16 { a: t2d_a, b: t2d_b };
-            acc.add_affine_niels_masked(&ypx, &ymx, &t2d, act_a, act_b);
+            acc.add_affine_niels_masked::<false>(&ypx, &ymx, &t2d, act_a, act_b);
             if b_idx > 0 {
                 b_idx -= 1;
                 b_bit -= 11;
@@ -995,18 +1042,127 @@ pub(crate) unsafe fn verify_batch_16_ifma(
         }
     }
 
-    // 7. Zero-inversion projective check: Z != 0 && X == Rx * Z && Y == Ry * Z
+    stage_done();
+
+    // 7. Y-first projective check + Montgomery batch-inversion for X sign bit (skips R decompression!).
+    // Since acc = [s]B + [k](-A) is on the curve, Y == Ry * Z && Z != 0 guarantees (X/Z, Y/Z) has
+    // y == Ry and x == +-Rx. Checking is_odd(X * Z^-1) == r_sign (which also rejects X == 0 && sign == 1)
+    // is mathematically equivalent to canonical encode(acc) == r_bytes.
     let (zz_a, zz_b) = acc.z.is_zero_masks();
-    let (eqx_a, eqx_b) = acc.x.sub(&rx.mul(&acc.z)).is_zero_masks();
     let (eqy_a, eqy_b) = acc.y.sub(&ry.mul(&acc.z)).is_zero_masks();
-    let ok_a = !zz_a & eqx_a & eqy_a;
-    let ok_b = !zz_b & eqx_b & eqy_b;
-    let eq_mask = (ok_a as u16) | ((ok_b as u16) << 8);
-    let final_mask = valid_mask & eq_mask;
+    let y_ok = valid_mask & (((!zz_a & eqy_a) as u16) | (((!zz_b & eqy_b) as u16) << 8));
 
     let mut out = [false; 16];
-    for i in 0..16 {
-        out[i] = ((final_mask >> i) & 1) == 1;
+    if y_ok != 0 {
+        let mut x_lanes = [[0u64; 8]; 5];
+        let mut z_lanes = [[0u64; 8]; 5];
+        let mut x_lanes_b = [[0u64; 8]; 5];
+        let mut z_lanes_b = [[0u64; 8]; 5];
+        for limb in 0..5 {
+            _mm512_storeu_si512(x_lanes[limb].as_mut_ptr().cast(), acc.x.a.l[limb]);
+            _mm512_storeu_si512(z_lanes[limb].as_mut_ptr().cast(), acc.z.a.l[limb]);
+            _mm512_storeu_si512(x_lanes_b[limb].as_mut_ptr().cast(), acc.x.b.l[limb]);
+            _mm512_storeu_si512(z_lanes_b[limb].as_mut_ptr().cast(), acc.z.b.l[limb]);
+        }
+        let mut x_fe = [Fe::ZERO; 16];
+        let mut z_fe = [Fe::ONE; 16];
+        for i in 0..8 {
+            if ((y_ok >> i) & 1) != 0 {
+                x_fe[i] = Fe([x_lanes[0][i], x_lanes[1][i], x_lanes[2][i], x_lanes[3][i], x_lanes[4][i]]);
+                z_fe[i] = Fe([z_lanes[0][i], z_lanes[1][i], z_lanes[2][i], z_lanes[3][i], z_lanes[4][i]]);
+            }
+            if ((y_ok >> (i + 8)) & 1) != 0 {
+                x_fe[i + 8] = Fe([x_lanes_b[0][i], x_lanes_b[1][i], x_lanes_b[2][i], x_lanes_b[3][i], x_lanes_b[4][i]]);
+                z_fe[i + 8] = Fe([z_lanes_b[0][i], z_lanes_b[1][i], z_lanes_b[2][i], z_lanes_b[3][i], z_lanes_b[4][i]]);
+            }
+        }
+        // Montgomery batch inversion of z_fe[0..16] (1 scalar pow_p58 + 45 scalar muls)
+        let mut prod = [Fe::ONE; 16];
+        prod[0] = z_fe[0];
+        for i in 1..16 {
+            prod[i] = prod[i - 1].mul(z_fe[i]);
+        }
+        let p = prod[15];
+        let p3 = p.sqr().mul(p);
+        let mut inv = p.pow_p58().sqr_n(3).mul(p3);
+        for i in (1..16).rev() {
+            let z_inv = inv.mul(prod[i - 1]);
+            inv = inv.mul(z_fe[i]);
+            if ((y_ok >> i) & 1) != 0 {
+                let x_aff = x_fe[i].mul(z_inv);
+                out[i] = x_aff.is_odd() == r_sign[i];
+            }
+        }
+        if (y_ok & 1) != 0 {
+            let x_aff = x_fe[0].mul(inv);
+            out[0] = x_aff.is_odd() == r_sign[0];
+        }
     }
+    stage_done();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::field::Fe;
+
+    #[test]
+    fn loose_limb_products() {
+        if crate::secp256k1::has_avx512_ifma() {
+            unsafe { check_products() };
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512ifma")]
+    unsafe fn check_products() {
+        // Exercise bit 51 on every operand, including squaring cross-products.
+        let cases = [0, 1, M51 - 18, M51, M51 + 1, M51 + 19, M51 + 4096, M51 + 77824];
+        let a = core::array::from_fn(|i| core::array::from_fn(|j| cases[(i + j) % 8]));
+        let b = core::array::from_fn(|i| core::array::from_fn(|j| cases[(i + 3 * j) % 8]));
+        let x = Fe8::from_8x5u64(&a);
+        let y = Fe8::from_8x5u64(&b);
+        for (v, rhs) in [(x.mul(y), b), (x.sqr(), a)] {
+            let v = v.canonical();
+            for limb in 0..5 {
+                let mut lanes = [0u64; 8];
+                _mm512_storeu_si512(lanes.as_mut_ptr().cast(), v.l[limb]);
+                for lane in 0..8 {
+                    assert_eq!(lanes[lane], Fe(a[lane]).mul(Fe(rhs[lane])).canonical()[limb]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "stage timings: run in release mode pinned to one IFMA core with --nocapture"]
+    fn ed25519_stage_timings() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use std::time::{Duration, Instant};
+
+        assert!(crate::secp256k1::has_avx512_ifma());
+        let keys: [_; 16] = core::array::from_fn(|i| SigningKey::from_bytes(&[i as u8; 32]));
+        let pubs = keys.each_ref().map(|k| k.verifying_key().to_bytes());
+        for size in [64, 200] {
+            let msg = vec![0x5a; size];
+            let msgs = [msg.as_slice(); 16];
+            let sigs = keys.each_ref().map(|k| k.sign(&msg).to_bytes());
+            let mut elapsed = [Duration::ZERO; 4];
+            for _ in 0..1024 {
+                let mut stage = 0;
+                let mut start = Instant::now();
+                let verdicts = unsafe {
+                    verify_batch_stages(&pubs, &msgs, &sigs, || {
+                        let now = Instant::now();
+                        elapsed[stage] += now - start;
+                        stage += 1;
+                        start = now;
+                    })
+                };
+                assert_eq!(verdicts, [true; 16]);
+            }
+            let us = elapsed.map(|d| d.as_secs_f64() * 1e6 / (1024 * 16) as f64);
+            eprintln!("{size}B us/sig [parse+SHA+scalar reduce, decode A/R, MSM, final]: {us:.3?}");
+        }
+    }
 }

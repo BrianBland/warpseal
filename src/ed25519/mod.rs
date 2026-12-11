@@ -165,6 +165,24 @@ mod tests {
     }
 
     #[test]
+    fn batch_identity_and_noncanonical_neighbours() {
+        // For A = R = identity and S = 0 the exact (uncofactored) equation holds.
+        let mut identity = [0; 32];
+        identity[0] = 1;
+        let mut keys = [identity; 16];
+        let mut sigs = [[0; 64]; 16];
+        for sig in &mut sigs {
+            sig[..32].copy_from_slice(&identity);
+        }
+        keys[1][31] = 0x80; // A encodes negative zero
+        sigs[7][31] = 0x80; // R encodes negative zero
+        sigs[8][..32].fill(0xff); // noncanonical R.y
+        sigs[15][32..].fill(0xff); // noncanonical S
+        let expected = core::array::from_fn(|i| !matches!(i, 1 | 7 | 8 | 15));
+        assert_eq!(verify_batch_16(&keys, &[b""; 16], &sigs), expected);
+    }
+
+    #[test]
     fn ed25519_rfc8032_test_vector_1() {
         // RFC 8032 Section 7.1 TEST 1 (empty message)
         let pk: [u8; 32] = [
