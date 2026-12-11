@@ -1,6 +1,12 @@
-# warpseal
+<p align="center">
+  <img src="assets/logo.png" alt="warpseal" width="220">
+</p>
 
-Zero-dependency, high-throughput **public-input** cryptography in Rust with runtime x86-64 SIMD dispatch.
+<h1 align="center">warpseal</h1>
+
+<p align="center">
+  Zero-dependency, high-throughput <strong>public-input</strong> cryptography in Rust with runtime x86-64 SIMD dispatch.
+</p>
 
 - **Zero runtime dependencies**: pure Rust + inline assembly, no C toolchain.
 - **Batched `secp256k1` `ecrecover` at `3.06 µs/sig` (1T) / `2.26M sig/s` (16T)**: **7.5×** faster than Bitcoin Core `secp256k1` C (`23.01 µs`), **32×** faster than Parity `libsecp256k1`, and **36×** faster than `k256`.
